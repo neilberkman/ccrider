@@ -276,3 +276,26 @@ func TestSearchRowsShowProvider(t *testing.T) {
 		}
 	}
 }
+
+// A role still being typed (role:u) shows a hint instead of an error.
+func TestSearchUnknownRoleShowsHint(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "role-hint.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	cmd := performSearch(context.Background(), database, "role:u parser", true, 1)
+	msg, ok := cmd().(searchResultsMsg)
+	if !ok {
+		t.Fatalf("performSearch(role:u) = %#v, want searchResultsMsg, not an error", cmd())
+	}
+	model := NewWithContext(context.Background(), database)
+	defer model.Close()
+	model.mode = searchView
+	model.width, model.height = 120, 40
+	model.searchSeq = 1
+	updated, _ := model.Update(msg)
+	if view := updated.(Model).viewSearch(); !strings.Contains(view, "role: needs user") {
+		t.Errorf("view = %q, want the role hint", view)
+	}
+}

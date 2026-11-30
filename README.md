@@ -78,11 +78,13 @@ Sessions matching your current directory are highlighted in light green - instan
 
 ```bash
 ccrider search "postgres migration"
-ccrider search "error handling" --project ~/code/myapp
-ccrider search "authentication" --after 2024-01-01
+ccrider search "error handling project:myapp"
+ccrider search "authentication after:2024-01-01"
+ccrider search "role:me worktree after:yesterday"   # only your own prompts
+ccrider search deploy --role agent                  # only the agent's replies
 ```
 
-Powered by SQLite FTS5 - search message content, filter by project or date, get results instantly.
+Powered by SQLite FTS5 - search message content, filter by project, date or role, get results instantly. Filters go in the query, in `ccrider search` and in TUI search alike: `project:<path>`, `after:<date>`, `before:<date>` (dates like `2024-01-01`, `yesterday`, `3h` or `7d`), and `role:user` or `role:assistant` (`me` and `agent` for short). `role:user` matches only what you typed: tool output and text the agent's harness inserts, such as background-task notifications and slash-command output, are left out.
 
 ### 3. Resume Sessions
 

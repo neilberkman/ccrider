@@ -101,3 +101,66 @@ func TestSearchSessionsRejectsUnreadableDates(t *testing.T) {
 		}
 	}
 }
+
+// search_sessions' role limits matches to the user's prompts or the agent's
+// replies, and an unknown role is a tool error.
+func TestSearchSessionsRole(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	database, err := db.New(filepath.Join(t.TempDir(), "role.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	for _, s := range []struct{ id, typ, text string }{
+		{"asked", "user", "please fix the parser"},
+		{"answered", "assistant", "the parser is fixed"},
+	} {
+		res, err := database.Exec(`
+			INSERT INTO sessions (session_id, project_path, summary, created_at, updated_at)
+			VALUES (?, '/project', 'Parser work', datetime('now'), datetime('now'))
+		`, s.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rowID, _ := res.LastInsertId()
+		if _, err := database.Exec(`
+			INSERT INTO messages (uuid, session_id, type, text_content, timestamp, sequence)
+			VALUES (?, ?, ?, ?, datetime('now'), 1)
+		`, s.id+"-msg", rowID, s.typ, s.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := makeSearchSessionsHandler(database, &liveness.Cache{}, newServerSyncer(database))
+	call := func(role string) *mcp.CallToolResult {
+		t.Helper()
+		result, err := handler(context.Background(), mcp.CallToolRequest{Params: mcp.CallToolParams{
+			Name:      "search_sessions",
+			Arguments: map[string]any{"query": "parser", "role": role},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	text := func(r *mcp.CallToolResult) string {
+		var b strings.Builder
+		for _, c := range r.Content {
+			if tc, ok := c.(mcp.TextContent); ok {
+				b.WriteString(tc.Text)
+			}
+		}
+		return b.String()
+	}
+	for role, want := range map[string]struct{ has, hasNot string }{
+		"user":      {"asked", "answered"},
+		"assistant": {"answered", "asked"},
+	} {
+		out := text(call(role))
+		if !strings.Contains(out, want.has) || strings.Contains(out, want.hasNot) {
+			t.Errorf("role %s: %s\nwant %q and not %q", role, out, want.has, want.hasNot)
+		}
+	}
+	if r := call("tool"); !r.IsError || !strings.Contains(text(r), "role") {
+		t.Errorf("role tool: %+v, want a tool error about the role", r)
+	}
+}

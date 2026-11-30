@@ -37,6 +37,38 @@ type SearchFilters struct {
 	AfterDate        string // Only results after this timestamp (ISO 8601)
 	BeforeDate       string // Only results before this timestamp (ISO 8601)
 	HideHeadless     bool   // Exclude headless runs (claude -p, Agent SDK)
+	// Role limits text matches to messages from one side of the
+	// conversation: RoleUser or RoleAssistant (aliases are accepted, see
+	// NormalizeRole). Empty matches both. A search with no query text lists
+	// sessions, not messages, so Role does not apply to it.
+	Role string
+}
+
+// Roles a search can be limited to.
+const (
+	// RoleUser matches only prompts the user wrote, leaving out tool output
+	// and text the agent's harness injected (see db.UserPromptSQL).
+	RoleUser = "user"
+	// RoleAssistant matches only the agent's replies.
+	RoleAssistant = "assistant"
+)
+
+// ErrInvalidRole means a role is neither RoleUser, RoleAssistant nor one of
+// their aliases.
+var ErrInvalidRole = errors.New("unrecognized role")
+
+// NormalizeRole reads a role or an alias of one: user, me, human for
+// RoleUser; assistant, agent, bot, ai for RoleAssistant. Empty stays empty.
+func NormalizeRole(role string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "":
+		return "", nil
+	case "user", "me", "human":
+		return RoleUser, nil
+	case "assistant", "agent", "bot", "ai":
+		return RoleAssistant, nil
+	}
+	return "", fmt.Errorf("%w %q: use user (or me) or assistant (or agent)", ErrInvalidRole, role)
 }
 
 // Searchable reports whether filters describe a search that can run: a query
@@ -72,7 +104,7 @@ const hitsOrderBy = "hits.timestamp DESC, hits.id DESC"
 // Search performs a full-text search using the natural language FTS table
 // Results are ordered by timestamp (most recent first)
 func Search(database *db.DB, query string) ([]SearchResult, error) {
-	return search(context.Background(), database, query, "messages_fts", 1000, false)
+	return search(context.Background(), database, query, "messages_fts", 1000, false, "")
 }
 
 // SearchWithFilters performs filtered search and groups results by session
@@ -93,6 +125,9 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 	if filters.BeforeDate, err = normalizeFilterDate(filters.BeforeDate); err != nil {
 		return nil, fmt.Errorf("before date: %w", err)
 	}
+	if filters.Role, err = NormalizeRole(filters.Role); err != nil {
+		return nil, err
+	}
 	query := strings.TrimSpace(filters.Query)
 	hasFilters := filters.AfterDate != "" || filters.BeforeDate != "" || filters.ProjectPath != ""
 
@@ -107,7 +142,7 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 	}
 
 	// Perform core search
-	results, err := search(ctx, database, query, "messages_fts", 1000, filters.HideHeadless)
+	results, err := search(ctx, database, query, "messages_fts", 1000, filters.HideHeadless, filters.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -198,11 +233,12 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 // SearchCode performs a full-text search using the code-optimized FTS table
 // This table uses unicode61 tokenizer without stemming to preserve code identifiers
 func SearchCode(database *db.DB, query string) ([]SearchResult, error) {
-	return search(context.Background(), database, query, "messages_fts_code", 1000, false)
+	return search(context.Background(), database, query, "messages_fts_code", 1000, false, "")
 }
 
 // search is the internal implementation shared by Search and SearchCode
-func search(ctx context.Context, database *db.DB, query string, ftsTable string, limit int, hideHeadless bool) ([]SearchResult, error) {
+// role is RoleUser, RoleAssistant or empty for both.
+func search(ctx context.Context, database *db.DB, query string, ftsTable string, limit int, hideHeadless bool, role string) ([]SearchResult, error) {
 	// Validate query
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -219,6 +255,15 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 	if hideHeadless {
 		headlessCondition = "AND m.session_id NOT IN (SELECT id FROM sessions WHERE entrypoint LIKE ?)"
 		args = append(args, db.HeadlessEntrypointPattern)
+	}
+	// The role is applied before LIMIT too, so the other side's messages
+	// cannot take the places of the ones wanted.
+	roleCondition := ""
+	switch role {
+	case RoleUser:
+		roleCondition = "AND " + db.UserPromptSQL("m")
+	case RoleAssistant:
+		roleCondition = "AND m.type = 'assistant'"
 	}
 	// The snippets' MATCH runs once more, restricted to the kept rows.
 	args = append(args, limit, escapedQuery)
@@ -238,7 +283,7 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 				m.sequence
 			FROM %[1]s
 			JOIN messages m ON %[1]s.rowid = m.id
-			WHERE %[1]s MATCH ? %[2]s
+			WHERE %[1]s MATCH ? %[2]s %[6]s
 			ORDER BY %[3]s
 			LIMIT ?
 		),
@@ -270,7 +315,7 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 		JOIN summaries ON summaries.id = s.id
 		LEFT JOIN snippets ON snippets.id = hits.id
 		ORDER BY %[5]s
-	`, ftsTable, headlessCondition, defaultOrderBy, db.SummaryExpr, hitsOrderBy)
+	`, ftsTable, headlessCondition, defaultOrderBy, db.SummaryExpr, hitsOrderBy, roleCondition)
 
 	rows, err := database.QueryContext(ctx, sql, args...)
 	if err != nil {

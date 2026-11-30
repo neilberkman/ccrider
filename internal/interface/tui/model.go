@@ -55,6 +55,7 @@ type Model struct {
 	searchSeq         uint64             // Sequence number to discard stale search results
 	searchCancel      context.CancelFunc // Stops the running search, if any
 	searchPending     bool               // A search for the current query is running
+	searchNote        string             // Replaces "No results found" for the current results
 
 	// In-session search state
 	inSessionSearch         textinput.Model
@@ -422,6 +423,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Only accept results if sequence matches current search (discard stale results)
 		if msg.seq == m.searchSeq {
 			m.searchResults = msg.results
+			m.searchNote = msg.note
 			m.searchPending = false
 		}
 		return m, nil

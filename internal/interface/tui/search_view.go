@@ -97,7 +97,9 @@ func (m Model) viewSearch() string {
 	} else if m.searchResults == nil {
 		b.WriteString(searchMetaStyle.Render("Type to search (minimum 2 characters)"))
 	} else if len(m.searchResults) == 0 {
-		if m.showHeadless {
+		if m.searchNote != "" {
+			b.WriteString(searchMetaStyle.Render(m.searchNote))
+		} else if m.showHeadless {
 			b.WriteString(searchMetaStyle.Render("No results found"))
 		} else {
 			b.WriteString(searchMetaStyle.Render("No results found. Headless sessions are hidden: press esc, then 'a' to show them."))
@@ -234,7 +236,7 @@ func (m Model) viewSearch() string {
 		b.WriteString("Type to search (min 2 chars) | esc: back to list | ?: help")
 	}
 	b.WriteString("\n")
-	b.WriteString(searchMetaStyle.Render("Filters: project:path | after:3h | after:yesterday | after:3-days-ago | before:2024-11-01"))
+	b.WriteString(searchMetaStyle.Render("Filters: role:me | role:agent | project:path | after:3h | after:yesterday | before:2024-11-01"))
 
 	return b.String()
 }

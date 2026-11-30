@@ -29,6 +29,7 @@ Search across all sessions for a query string. Supports current session awarenes
 - `before_date` (optional): Only sessions updated before this date (ISO 8601 format)
 - `anchor_phrase` (optional): Find sessions containing this phrase, then search within those sessions for `query`. Anchor lookup defaults to matches from the last hour unless `after_date` or `before_date` is supplied.
 - `exact_match` (optional): Treat `query` as a phrase rather than an FTS expression. Useful for searching for a known tag, including hyphenated tags, across older conversations.
+- `role` (optional): Only match messages from one side of the conversation: `user` for the user's own prompts, or `assistant` for the agent's replies. `user` leaves out tool output and text the agent's harness inserted, such as background-task notifications, interrupt markers and slash-command output. It does not apply to the `anchor_phrase` lookup.
 
 **Returns:**
 
