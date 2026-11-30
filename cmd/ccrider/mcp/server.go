@@ -34,6 +34,7 @@ type SearchSessionsArgs struct {
 	BeforeDate       string `json:"before_date,omitempty" jsonschema:"description=Only sessions updated before this date: YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS (UTC) or RFC3339"`
 	AnchorPhrase     string `json:"anchor_phrase,omitempty" jsonschema:"description=Exact phrase that must exist in the session (used to find current session - pick a unique phrase you just said/saw)"`
 	ExactMatch       bool   `json:"exact_match,omitempty" jsonschema:"description=If true, query is treated as an exact phrase (auto-quoted for you)"`
+	Role             string `json:"role,omitempty" jsonschema:"description=Only match messages from this role: user (the user's own prompts) or assistant (the agent's replies)"`
 }
 
 // ListRecentSessionsArgs defines arguments for the list_recent_sessions tool
@@ -235,6 +236,8 @@ func StartServer(dbPath, version string) error {
 			mcp.Description("If true, treats the query as an exact phrase match (auto-quoted). Use this instead of trying to add quotes yourself.")),
 		mcp.WithString("provider",
 			mcp.Description(providerFilterDescription())),
+		mcp.WithString("role",
+			mcp.Description("Only match messages from one side of the conversation: \"user\" for the user's own prompts (tool output and text the agent's harness inserted, such as task notifications, are left out) or \"assistant\" for the agent's replies. Omit to search both. Use \"user\" to find what the user asked for.")),
 	)
 	s.AddTool(searchTool, makeSearchSessionsHandler(database, liveCache, syncer))
 
@@ -450,6 +453,7 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 			ExcludeCurrent:   args.ExcludeCurrent,
 			AfterDate:        args.AfterDate,
 			BeforeDate:       args.BeforeDate,
+			Role:             args.Role,
 		}
 
 		// Call core search with filters (business logic in core)

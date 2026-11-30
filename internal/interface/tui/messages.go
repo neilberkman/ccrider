@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -56,6 +57,7 @@ type searchPauseMsg struct {
 
 type searchResultsMsg struct {
 	results []searchResult
+	note    string // Shown instead of "No results found", e.g. for an unknown role
 	seq     uint64 // Sequence number to match against current search
 }
 
@@ -81,6 +83,10 @@ func performSearch(ctx context.Context, database *db.DB, query string, showHeadl
 		coreResults, err := search.SearchWithFiltersContext(ctx, database, filters)
 		if ctx.Err() != nil {
 			return nil
+		}
+		if errors.Is(err, search.ErrInvalidRole) {
+			// Often a role still being typed (role:u), so a hint, not an error.
+			return searchResultsMsg{results: []searchResult{}, note: "role: needs user (or me) or assistant (or agent)", seq: seq}
 		}
 		if err != nil {
 			return errMsg{err}

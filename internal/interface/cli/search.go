@@ -15,6 +15,7 @@ import (
 
 var (
 	searchLimit int
+	searchRole  string
 )
 
 var searchCmd = &cobra.Command{
@@ -25,10 +26,17 @@ var searchCmd = &cobra.Command{
 Uses FTS5 full-text search with porter stemming for natural language.
 Results are grouped by session and show matching message snippets.
 
+Filters can go in the query: project:<path>, after:<date>, before:<date>,
+and role:user (your own prompts, without tool output or text the agent's
+harness added) or role:assistant (the agent's replies). me and agent are
+aliases for the two roles.
+
 Examples:
   ccrider search "authentication implementation"
   ccrider search "ENA-7030"
-  ccrider search "error handling" --limit 10`,
+  ccrider search "error handling" --limit 10
+  ccrider search "role:me worktree after:yesterday"
+  ccrider search deploy --role assistant`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: runSearch,
 }
@@ -36,6 +44,7 @@ Examples:
 func init() {
 	rootCmd.AddCommand(searchCmd)
 	searchCmd.Flags().IntVar(&searchLimit, "limit", 50, "Maximum number of sessions to show")
+	searchCmd.Flags().StringVar(&searchRole, "role", "", "Only match messages from this role: user (your prompts) or assistant (the agent's replies); same as role: in the query")
 }
 
 func runSearch(cmd *cobra.Command, args []string) error {
@@ -53,6 +62,9 @@ func runSearch(cmd *cobra.Command, args []string) error {
 
 	// Parse query for filters (project:, after:, before:, date:)
 	filters := search.ParseQuery(query)
+	if searchRole != "" {
+		filters.Role = searchRole
+	}
 
 	sessionResults, err := search.SearchWithFilters(database, filters)
 	if err != nil {

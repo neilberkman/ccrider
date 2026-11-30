@@ -660,7 +660,7 @@ func TestSearchKeepsNewestMatchesWithSnippets(t *testing.T) {
 		}
 	}
 
-	hits, err := search(context.Background(), database, "parser", "messages_fts", 5, false)
+	hits, err := search(context.Background(), database, "parser", "messages_fts", 5, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,5 +674,100 @@ func TestSearchKeepsNewestMatchesWithSnippets(t *testing.T) {
 	// Newest first, and among the four tied messages the higher id first.
 	if want := []string{"m9", "m8", "m7", "m6", "m5"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("kept matches = %v, want %v", got, want)
+	}
+}
+
+// A role limits matches to one side of the conversation, before the match
+// limit, so the other side's newer messages cannot crowd out the ones wanted.
+func TestSearchRole(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "role.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	res, err := database.Exec(`
+		INSERT INTO sessions (session_id, project_path, summary, created_at, updated_at)
+		VALUES ('s', '/p', 'Parser work', datetime('now'), datetime('now'))
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionRow, _ := res.LastInsertId()
+	messages := []struct{ id, typ, text, content, ts string }{
+		{"prompt", "user", "please fix the parser", "", "2026-11-20T10:00:00Z"},
+		{"tool", "user", "parser test output", `{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"parser test output"}]}`, "2026-11-21T10:00:00Z"},
+		{"notification", "user", "<task-notification>parser build finished</task-notification>", "", "2026-11-22T10:00:00Z"},
+		{"reply-1", "assistant", "the parser is fixed", "", "2026-11-23T10:00:00Z"},
+		{"reply-2", "assistant", "the parser tests pass", "", "2026-11-24T10:00:00Z"},
+		{"reply-3", "assistant", "the parser is merged", "", "2026-11-25T10:00:00Z"},
+	}
+	for i, m := range messages {
+		if _, err := database.Exec(`
+			INSERT INTO messages (uuid, session_id, type, text_content, content, timestamp, sequence)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, m.id, sessionRow, m.typ, m.text, m.content, m.ts, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matched := func(role string, limit int) string {
+		t.Helper()
+		hits, err := search(context.Background(), database, "parser", "messages_fts", limit, false, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, h := range hits {
+			ids = append(ids, h.MessageUUID)
+		}
+		sort.Strings(ids)
+		return strings.Join(ids, ",")
+	}
+	if got := matched("", 10); got != "notification,prompt,reply-1,reply-2,reply-3,tool" {
+		t.Errorf("no role: %s", got)
+	}
+	// With room for only two matches, the three newer replies must not
+	// take the user's older prompt's place.
+	if got := matched(RoleUser, 2); got != "prompt" {
+		t.Errorf("role user, limit 2: %s, want prompt", got)
+	}
+	if got := matched(RoleAssistant, 10); got != "reply-1,reply-2,reply-3" {
+		t.Errorf("role assistant: %s", got)
+	}
+
+	for _, tc := range []struct {
+		query, wantSession string
+	}{
+		{"role:me parser", "s"},
+		{"role:agent parser", "s"},
+		{"role:user nomatchhere", ""},
+	} {
+		results, err := SearchWithFilters(database, ParseQuery(tc.query))
+		if err != nil {
+			t.Fatalf("%q: %v", tc.query, err)
+		}
+		got := ""
+		if len(results) > 0 {
+			got = results[0].SessionID
+		}
+		if got != tc.wantSession {
+			t.Errorf("%q: session %q, want %q", tc.query, got, tc.wantSession)
+		}
+	}
+	if _, err := SearchWithFilters(database, ParseQuery("role:u parser")); !errors.Is(err, ErrInvalidRole) {
+		t.Errorf("role:u: error = %v, want ErrInvalidRole", err)
+	}
+}
+
+func TestNormalizeRole(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "user": RoleUser, "Me": RoleUser, "human": RoleUser,
+		"assistant": RoleAssistant, "AGENT": RoleAssistant, "bot": RoleAssistant, "ai": RoleAssistant,
+	} {
+		if got, err := NormalizeRole(in); err != nil || got != want {
+			t.Errorf("NormalizeRole(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := NormalizeRole("tool"); !errors.Is(err, ErrInvalidRole) {
+		t.Errorf("NormalizeRole(tool) error = %v, want ErrInvalidRole", err)
 	}
 }

@@ -24,6 +24,8 @@ func init() {
 //
 // Supported filter syntax:
 //   - project:<path>           - filter by project path substring
+//   - role:<role>              - only the user's prompts (role:user, role:me) or
+//     the agent's replies (role:assistant, role:agent)
 //   - after:<date>             - sessions updated after date
 //   - before:<date>            - sessions updated before date
 //   - date:<date>              - alias for after:<date>
@@ -41,6 +43,7 @@ func init() {
 //	"error project:myapp before:2024-01-01" -> query="error", project="myapp", before=2024-01-01
 //	"after:3h" -> sessions from last 3 hours (no text query)
 //	"after:3-days-ago fix bug" -> query="fix bug", after=3 days ago
+//	"role:me deploy" -> query="deploy", only the user's own prompts
 func ParseQuery(query string) SearchFilters {
 	filters := SearchFilters{}
 
@@ -51,6 +54,11 @@ func ParseQuery(query string) SearchFilters {
 		switch {
 		case strings.HasPrefix(token, "project:"):
 			filters.ProjectPath = strings.TrimPrefix(token, "project:")
+
+		case strings.HasPrefix(token, "role:"):
+			// Validated by SearchWithFilters, which reports an unknown role
+			// rather than dropping it.
+			filters.Role = strings.TrimPrefix(token, "role:")
 
 		case strings.HasPrefix(token, "date:"):
 			dateStr := strings.TrimPrefix(token, "date:")
