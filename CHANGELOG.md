@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.20.0] - 2026-11-29
+
+### Added
+
+- **Search by role: your prompts or the agent's replies** ([#64](https://github.com/neilberkman/ccrider/pull/64)) — add `role:user` (or `role:me`) to a search to match only what you typed, or `role:assistant` (or `role:agent`) for the agent's replies, e.g. `role:me worktree after:yesterday`. It works in TUI search and `ccrider search` queries, as `ccrider search --role`, and as the `role` parameter of the MCP server's `search_sessions`. Your prompts leave out what agents store as user messages but you didn't write: Claude Code's tool results (command output, file contents) and text the harness inserts, such as background-task notifications, interrupt markers, compaction summaries and slash-command output. Session titles use the same rule, so they skip that text too
+
+### Fixed
+
+- **Closing the database releases the file** ([#63](https://github.com/neilberkman/ccrider/pull/63)) — a query whose time limit expired inside a transaction was rolled back in the background, and closing the database could return before that rollback let go of the file. On Windows the file then couldn't be deleted or replaced right away. Closing now waits until every connection has closed
+
+### Documentation
+
+- The README's `ccrider search` examples used `--project` and `--after` flags, which don't exist. They now show the query syntax: `project:`, `after:`, `before:` and `role:`
+
 ## [1.19.3] - 2026-11-27
 
 ### Fixed
