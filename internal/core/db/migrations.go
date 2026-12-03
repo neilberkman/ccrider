@@ -67,6 +67,11 @@ func (db *DB) migrate() error {
 		return err
 	}
 
+	// Migration 13: Let sync read how Codex sessions were started.
+	if err := db.migration013ResetUnrecordedCodexEntrypoints(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -267,6 +272,22 @@ func (db *DB) migration003AddFileTrackingColumns() error {
 // Note: sessions whose source JSONL files have been deleted from disk will lose
 // their cached messages. This is acceptable since the DB is a cache over the
 // source files — if the files are gone, the source of truth is already lost.
+// migration013ResetUnrecordedCodexEntrypoints returns Codex sessions imported
+// before the Codex parser recorded an entrypoint from "" to NULL, so sync
+// backfills them. It runs only while no Codex session has one recorded: once
+// sync has recorded any, a Codex "" means the session's file is gone, and
+// resetting it would send backfill to look for it again on every sync.
+func (db *DB) migration013ResetUnrecordedCodexEntrypoints() error {
+	_, err := db.conn.Exec(`
+		UPDATE sessions SET entrypoint = NULL
+		WHERE provider = 'codex' AND entrypoint = ''
+		AND NOT EXISTS (
+			SELECT 1 FROM sessions WHERE provider = 'codex' AND entrypoint <> ''
+		)
+	`)
+	return err
+}
+
 func (db *DB) migration005ReimportCodexSessions() error {
 	// Idempotent check: use a marker column to detect if already applied
 	var count int

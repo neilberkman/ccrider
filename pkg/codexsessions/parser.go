@@ -1,6 +1,7 @@
 package codexsessions
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,36 +80,74 @@ func (m sessionMetaPayload) resumeVia() string {
 	return ""
 }
 
+// entrypoint records how Codex started the thread: its source ("cli",
+// "vscode", "exec", ...), or "subagent" for every sub-agent shape. It is ""
+// when the source is missing or unreadable.
+func (m sessionMetaPayload) entrypoint() string {
+	var name string
+	if json.Unmarshal(m.Source, &name) == nil {
+		return name
+	}
+	var src map[string]json.RawMessage
+	if json.Unmarshal(m.Source, &src) == nil {
+		if _, ok := src["subagent"]; ok {
+			return "subagent"
+		}
+	}
+	return ""
+}
+
 var errStop = errors.New("stop")
 
-// ReadResumeVia returns the ParsedSession.ResumeVia that ParseFile would
-// record for path, reading only the file's first session_meta line. Codex
-// rollouts can run to gigabytes, so backfilling this field must not parse the
-// whole transcript.
-func ReadResumeVia(path string) (string, error) {
+// readFirstSessionMeta returns the first session_meta of the rollout at path,
+// reading no further. Codex rollouts can run to gigabytes, so backfilling a
+// field must not parse the whole transcript. found is false when the file
+// has none.
+func readFirstSessionMeta(path string) (meta sessionMetaPayload, found bool, err error) {
 	file, err := openRolloutFile(path)
 	if err != nil {
-		return "", err
+		return meta, false, err
 	}
 	defer func() { _ = file.Close() }()
 
-	var via string
 	err = ccsessions.ForEachLine(file, func(line []byte) error {
 		var raw rawLine
 		if json.Unmarshal(line, &raw) != nil || raw.Type != "session_meta" {
 			return nil
 		}
-		var meta sessionMetaPayload
 		if json.Unmarshal(raw.Payload, &meta) == nil {
-			via = meta.resumeVia()
+			found = true
 			return errStop
 		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, errStop) {
+		return meta, false, err
+	}
+	return meta, found, nil
+}
+
+// ReadResumeVia returns the ParsedSession.ResumeVia that ParseFile would
+// record for path, reading only the file's first session_meta line.
+func ReadResumeVia(path string) (string, error) {
+	meta, found, err := readFirstSessionMeta(path)
+	if err != nil || !found {
 		return "", err
 	}
-	return via, nil
+	return meta.resumeVia(), nil
+}
+
+// ReadEntrypoint returns the ParsedSession.Entrypoint that ParseFile would
+// record for path, reading only the file's first session_meta line.
+func ReadEntrypoint(ctx context.Context, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	meta, found, err := readFirstSessionMeta(path)
+	if err != nil || !found {
+		return "", err
+	}
+	return meta.entrypoint(), nil
 }
 
 func extractTextFromContent(raw json.RawMessage) string {
@@ -183,6 +222,7 @@ func ParseFile(path string) (*ccsessions.ParsedSession, error) {
 				}
 				if !sawMeta {
 					session.ResumeVia = meta.resumeVia()
+					session.Entrypoint = meta.entrypoint()
 				}
 				sawMeta = true
 			}
