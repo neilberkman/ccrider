@@ -187,6 +187,9 @@ func TestListSessionsHideHeadless(t *testing.T) {
 		{"headless-ts", sql.NullString{String: "sdk-ts", Valid: true}},
 		{"unrecorded", sql.NullString{}},
 		{"unknown", sql.NullString{String: "", Valid: true}},
+		{"codex-ide", sql.NullString{String: "vscode", Valid: true}},
+		{"codex-exec", sql.NullString{String: "exec", Valid: true}},
+		{"codex-subagent", sql.NullString{String: "subagent", Valid: true}},
 	}
 	for _, s := range seed {
 		res, err := database.Exec(`
@@ -222,12 +225,12 @@ func TestListSessionsHideHeadless(t *testing.T) {
 	}
 
 	shown := ids(true)
-	for _, id := range []string{"interactive", "unrecorded", "unknown", "8650b828-b3a9-4db4-81c0-64d0fee6dd70"} {
+	for _, id := range []string{"interactive", "unrecorded", "unknown", "codex-ide", "8650b828-b3a9-4db4-81c0-64d0fee6dd70"} {
 		if !shown[id] {
 			t.Errorf("hideHeadless=true hid %s, want it shown", id)
 		}
 	}
-	for _, id := range []string{"headless-cli", "headless-ts"} {
+	for _, id := range []string{"headless-cli", "headless-ts", "codex-exec", "codex-subagent"} {
 		if shown[id] {
 			t.Errorf("hideHeadless=true showed %s, want it hidden", id)
 		}
@@ -253,6 +256,8 @@ func TestCountHeadlessSessions(t *testing.T) {
 		{"headless-here", "/test/project", "sdk-cli", true},
 		{"headless-there", "/other/project", "sdk-ts", true},
 		{"headless-empty", "/test/project", "sdk-cli", false}, // no messages: never listed
+		{"codex-exec", "/test/project", "exec", true},
+		{"codex-subagent", "/other/project", "subagent", true},
 	}
 	for _, s := range seed {
 		res, err := database.Exec(`
@@ -281,8 +286,8 @@ func TestCountHeadlessSessions(t *testing.T) {
 		opts ListSessionsOptions
 		want int
 	}{
-		{ListSessionsOptions{}, 2},
-		{ListSessionsOptions{ProjectPath: "/other"}, 1},
+		{ListSessionsOptions{}, 4},
+		{ListSessionsOptions{ProjectPath: "/other"}, 2},
 		{ListSessionsOptions{Provider: "codex"}, 0},
 	} {
 		got, err := database.CountHeadlessSessions(tc.opts)

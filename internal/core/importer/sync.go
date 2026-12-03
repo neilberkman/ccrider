@@ -105,6 +105,7 @@ func DefaultSources(ampEnabled bool) []Source {
 			Provider:      "codex",
 			SkipSubagents: false,
 			ResumeViaFn:   codexsessions.ReadResumeVia,
+			EntrypointFn:  codexsessions.ReadEntrypoint,
 		})
 	}
 

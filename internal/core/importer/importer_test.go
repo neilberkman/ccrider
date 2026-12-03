@@ -1970,6 +1970,23 @@ func TestDefaultSourcesClaudeReadsEntrypoint(t *testing.T) {
 	t.Fatal("DefaultSources() has no claude source")
 }
 
+func TestDefaultSourcesCodexReadsEntrypoint(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".codex", "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range DefaultSources(false) {
+		if src.Provider == "codex" {
+			if src.EntrypointFn == nil {
+				t.Fatal("codex source has no EntrypointFn, so sync cannot backfill entrypoints")
+			}
+			return
+		}
+	}
+	t.Fatal("DefaultSources() has no codex source")
+}
+
 func TestPrepareSourceSkipsUnchangedFingerprint(t *testing.T) {
 	database, err := db.New(filepath.Join(t.TempDir(), "fingerprint.db"))
 	if err != nil {

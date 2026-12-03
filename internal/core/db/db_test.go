@@ -485,6 +485,57 @@ func TestMigration010AddsEntrypointColumn(t *testing.T) {
 	}
 }
 
+// Codex rows imported before the Codex parser recorded an entrypoint hold ""
+// rather than NULL, which backfill never revisits. Migration 13 returns them to
+// NULL once, so sync reads them, and leaves other providers' "" alone.
+func TestMigration013ResetsUnrecordedCodexEntrypoints(t *testing.T) {
+	database, err := New(filepath.Join(t.TempDir(), "old.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	if _, err := database.conn.Exec(`
+		INSERT INTO sessions (session_id, project_path, provider, entrypoint) VALUES
+			('codex-blank', '/p', 'codex', ''),
+			('claude-blank', '/p', 'claude', '')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	entrypoint := func(id string) sql.NullString {
+		t.Helper()
+		var ep sql.NullString
+		if err := database.conn.QueryRow(`SELECT entrypoint FROM sessions WHERE session_id = ?`, id).Scan(&ep); err != nil {
+			t.Fatal(err)
+		}
+		return ep
+	}
+
+	if err := database.migrate(); err != nil {
+		t.Fatalf("migrate() error = %v", err)
+	}
+	if ep := entrypoint("codex-blank"); ep.Valid {
+		t.Errorf("codex entrypoint = %q, want NULL so sync reads it", ep.String)
+	}
+	if ep := entrypoint("claude-blank"); !ep.Valid || ep.String != "" {
+		t.Errorf("claude entrypoint = %v, want \"\" left alone", ep)
+	}
+
+	// Once sync has recorded Codex entrypoints, a "" means the file is gone;
+	// later migrations must not hand it back to backfill on every open.
+	if _, err := database.conn.Exec(`
+		UPDATE sessions SET entrypoint = '' WHERE session_id = 'codex-blank';
+		INSERT INTO sessions (session_id, project_path, provider, entrypoint) VALUES ('codex-recorded', '/p', 'codex', 'vscode');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.migrate(); err != nil {
+		t.Fatalf("second migrate() error = %v", err)
+	}
+	if ep := entrypoint("codex-blank"); !ep.Valid || ep.String != "" {
+		t.Errorf("codex entrypoint after sync = %v, want \"\" kept", ep)
+	}
+}
+
 func TestSummaryLookupUsesSessionSequenceIndex(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "existing.db")
 	database, err := New(path)
