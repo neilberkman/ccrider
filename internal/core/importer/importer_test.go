@@ -826,7 +826,7 @@ func TestImportSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
@@ -886,12 +886,12 @@ func TestImportSession_ResumedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session1, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session1, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
 
-	err = imp.ImportSession(session1, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session1, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() second import error = %v", err)
 	}
@@ -952,7 +952,7 @@ func TestImportSession_AgentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
@@ -996,7 +996,7 @@ func TestImportSession_CodexSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "codex")
+	err = imp.ImportSession(session, false, inode, device, hash, "codex")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
@@ -1022,7 +1022,7 @@ func TestImportSession_CodexSession(t *testing.T) {
 	}
 
 	// Verify idempotent re-import
-	err = imp.ImportSession(session, 0, inode, device, hash, "codex")
+	err = imp.ImportSession(session, false, inode, device, hash, "codex")
 	if err != nil {
 		t.Fatalf("ImportSession() re-import error = %v", err)
 	}
@@ -1172,7 +1172,7 @@ func TestImportSession_ProviderStoredForClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1710,7 +1710,7 @@ func TestImportSession_CodexSubAgentResumesThroughRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := New(database).ImportSession(parsed, 0, 0, 0, "hash", "codex"); err != nil {
+	if err := New(database).ImportSession(parsed, false, 0, 0, "hash", "codex"); err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
 
@@ -2062,4 +2062,161 @@ func TestDefaultSourcesFingerprintAntigravity(t *testing.T) {
 		}
 	}
 	t.Fatal("DefaultSources() has no antigravity source")
+}
+
+// An incremental sync of a grown file stores every new message and leaves
+// rows from earlier releases alone, even rows today's parser would skip (an
+// earlier release indexed array-form tool output). The positional skip this
+// replaced counted only messages the current parser keeps, so the count fell
+// out of line with the stored rows and new messages landed inside the
+// "already stored" window and were never stored.
+func TestImportDirectory_IncrementalSyncAfterParserChange(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "incremental.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	line := func(uuid, typ, content string) string {
+		return fmt.Sprintf(`{"type":%q,"uuid":%q,"sessionId":"grow","timestamp":"2026-01-01T00:00:00Z","message":{"role":%q,"content":%s}}`+"\n",
+			typ, uuid, typ, content)
+	}
+	head := line("u1", "user", `"first prompt"`) +
+		line("a1", "assistant", `[{"type":"text","text":"calling a tool"},{"type":"tool_use","id":"t1","name":"mcp__x__y","input":{}}]`) +
+		line("r1", "user", `[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"legacy tool output"}]}]`) +
+		line("a2", "assistant", `[{"type":"text","text":"first answer"}]`)
+	tail := line("u2", "user", `"second prompt"`) +
+		line("a3", "assistant", `[{"type":"text","text":"second answer"}]`)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "grow.jsonl")
+	if err := os.WriteFile(path, []byte(head), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imp := New(database)
+	if _, err := imp.ImportDirectory(context.Background(), dir, nil, false, true, ccsessions.ParseFile, "claude"); err != nil {
+		t.Fatalf("first ImportDirectory() error = %v", err)
+	}
+
+	// Store r1 the way an earlier release did.
+	var sessionDBID int64
+	if err := database.QueryRow(`SELECT id FROM sessions WHERE session_id = 'grow'`).Scan(&sessionDBID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`
+		INSERT INTO messages (uuid, session_id, type, sender, content, text_content, sequence)
+		VALUES ('r1', ?, 'user', 'human', '{}', 'legacy tool output', 3)`, sessionDBID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`UPDATE sessions SET message_count = 4 WHERE id = ?`, sessionDBID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte(head+tail), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := imp.ImportDirectory(context.Background(), dir, nil, false, true, ccsessions.ParseFile, "claude"); err != nil {
+		t.Fatalf("second ImportDirectory() error = %v", err)
+	}
+
+	rows, err := database.Query(`SELECT uuid, text_content FROM messages WHERE session_id = ? ORDER BY sequence`, sessionDBID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := make(map[string]string)
+	for rows.Next() {
+		var uuid, text string
+		if err := rows.Scan(&uuid, &text); err != nil {
+			t.Fatal(err)
+		}
+		stored[uuid] = text
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, uuid := range []string{"u1", "a1", "r1", "a2", "u2", "a3"} {
+		if _, ok := stored[uuid]; !ok {
+			t.Errorf("message %s not stored; stored = %v", uuid, stored)
+		}
+	}
+	if got := stored["r1"]; got != "legacy tool output" {
+		t.Errorf("earlier row r1 text = %q, want it left as stored", got)
+	}
+
+	var count int
+	if err := database.QueryRow(`SELECT message_count FROM sessions WHERE id = ?`, sessionDBID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 6 {
+		t.Errorf("message_count = %d, want 6 (every stored row)", count)
+	}
+}
+
+// When two session files share message uuids (a resumed copy of a session),
+// an incremental sync of either leaves the shared rows where they are stored
+// and still counts them, so message_count doesn't fall below an earlier value.
+func TestImportDirectory_IncrementalSyncSharedUUIDs(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "shared.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	line := func(session, uuid, typ, text string) string {
+		return fmt.Sprintf(`{"type":%q,"uuid":%q,"sessionId":%q,"timestamp":"2026-01-01T00:00:00Z","message":{"role":%q,"content":[{"type":"text","text":%q}]}}`+"\n",
+			typ, uuid, session, typ, text)
+	}
+	dir := t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name+".jsonl"), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := func() {
+		t.Helper()
+		if _, err := New(database).ImportDirectory(context.Background(), dir, nil, false, true, ccsessions.ParseFile, "claude"); err != nil {
+			t.Fatalf("ImportDirectory() error = %v", err)
+		}
+	}
+	count := func(session string) int {
+		t.Helper()
+		var n int
+		if err := database.QueryRow(`SELECT message_count FROM sessions WHERE session_id = ?`, session).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	owner := func(uuid string) string {
+		t.Helper()
+		var s string
+		if err := database.QueryRow(`SELECT s.session_id FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.uuid = ?`, uuid).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	shared := line("A", "u1", "user", "question") + line("A", "a1", "assistant", "answer")
+	write("A", shared)
+	sync()
+	// B is a resumed copy: it repeats A's messages, then continues. Importing
+	// it as a new session moves the shared rows to B.
+	write("B", shared+line("B", "u2", "user", "follow-up"))
+	sync()
+	before := count("A")
+
+	write("A", shared+line("A", "a3", "assistant", "more"))
+	sync()
+
+	if got := count("A"); got < before || got != 3 {
+		t.Errorf("A message_count = %d, want 3 (and not below %d)", got, before)
+	}
+	for _, uuid := range []string{"u1", "a1"} {
+		if got := owner(uuid); got != "B" {
+			t.Errorf("shared row %s moved to %s; an incremental sync must leave it under B", uuid, got)
+		}
+	}
+	if got := owner("a3"); got != "A" {
+		t.Errorf("new message a3 stored under %s, want A", got)
+	}
 }

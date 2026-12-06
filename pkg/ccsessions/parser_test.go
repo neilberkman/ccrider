@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strings"
 	"testing"
 )
 
@@ -26,6 +27,55 @@ func TestParseFile(t *testing.T) {
 	// Check first message
 	if session.Messages[0].Type != "user" {
 		t.Errorf("First message type = %v, want 'user'", session.Messages[0].Type)
+	}
+}
+
+// Tool output is not indexed, except a subagent's report (not its background
+// launch receipt). The decision is by tool name, whether the result content is
+// a string or an array of blocks.
+func TestParseFile_ToolResults(t *testing.T) {
+	session, err := ParseFile("testdata/tool-results.jsonl")
+	if err != nil {
+		t.Fatalf("ParseFile() error = %v", err)
+	}
+	text := make(map[string]string)
+	for _, m := range session.Messages {
+		text[m.UUID] = m.TextContent
+	}
+
+	tests := []struct {
+		uuid    string
+		want    string // substring TextContent must contain; "" means empty
+		wantNot string
+	}{
+		{uuid: "u1", want: "find the migration"},
+		{uuid: "a1", want: "Looking."},
+		{uuid: "r_bash", want: ""},                                                // string result
+		{uuid: "r_mcp", want: ""},                                                 // array result
+		{uuid: "r_agent", want: "agentreporttoken"},                               // array result
+		{uuid: "r_task", want: "taskreporttoken"},                                 // string result
+		{uuid: "mixed", want: "typedalongsidetoken", wantNot: "bashoutputtoken2"}, // text beside a string result
+		{uuid: "r_bg_record", want: ""},                                           // launch receipt, marked by toolUseResult
+		{uuid: "r_bg_text", want: ""},                                             // launch receipt, older entry without the record
+	}
+	for _, tt := range tests {
+		got, ok := text[tt.uuid]
+		if !ok {
+			t.Errorf("message %s not parsed", tt.uuid)
+			continue
+		}
+		if tt.want == "" {
+			if got != "" {
+				t.Errorf("%s TextContent = %q, want empty", tt.uuid, got)
+			}
+			continue
+		}
+		if !strings.Contains(got, tt.want) {
+			t.Errorf("%s TextContent = %q, want it to contain %q", tt.uuid, got, tt.want)
+		}
+		if tt.wantNot != "" && strings.Contains(got, tt.wantNot) {
+			t.Errorf("%s TextContent = %q, must not contain %q", tt.uuid, got, tt.wantNot)
+		}
 	}
 }
 
