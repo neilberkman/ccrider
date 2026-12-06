@@ -47,18 +47,24 @@ func New(database *db.DB) *Importer {
 	return &Importer{db: database}
 }
 
-// ImportSession imports a single parsed session, optionally skipping already-imported messages
-// existingMessageCount: number of messages we already have for this session (0 for new sessions)
+// ImportSession imports a single parsed session.
+// skipStored: leave alone every message whose uuid is already in the database
+// and insert only the rest. Incremental syncs of a grown file set it. When
+// false, every message the parser returns with text is upserted, refreshing
+// its stored text (forced re-sync, enumerated providers that edit messages in
+// place). Either way, a stored row the parser now returns without text (tool
+// output an earlier release indexed) is left as it is: no import deletes or
+// blanks a stored message, since its source file may no longer exist.
 // fileHash: pre-computed BLAKE3 hash from ImportDirectory (avoids double-hashing)
 // provider: identifies the agent (e.g. "claude", "codex")
-func (i *Importer) ImportSession(session *ccsessions.ParsedSession, existingMessageCount int, fileInode, fileDevice uint64, fileHash string, provider string) error {
-	return i.importSession(session, existingMessageCount, fileInode, fileDevice, fileHash, provider, false)
+func (i *Importer) ImportSession(session *ccsessions.ParsedSession, skipStored bool, fileInode, fileDevice uint64, fileHash string, provider string) error {
+	return i.importSession(session, skipStored, fileInode, fileDevice, fileHash, provider, false)
 }
 
 // importSession writes one parsed session. replaceMessages atomically replaces
 // the stored transcript for authoritative remote snapshots, removing messages
 // that disappeared upstream and their FTS entries.
-func (i *Importer) importSession(session *ccsessions.ParsedSession, existingMessageCount int, fileInode, fileDevice uint64, fileHash string, provider string, replaceMessages bool) error {
+func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored bool, fileInode, fileDevice uint64, fileHash string, provider string, replaceMessages bool) error {
 	hash := fileHash
 
 	fileSessionID := sessionImportID(session)
@@ -181,33 +187,45 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, existingMess
 		if _, err := tx.Exec(`UPDATE sessions SET llm_summary = NULL, llm_summary_at = NULL WHERE id = ?`, sessionDBID); err != nil {
 			return fmt.Errorf("failed to invalidate legacy summary for replaced session: %w", err)
 		}
-		existingMessageCount = 0
+		skipStored = false
 	}
 
-	// Insert messages (use INSERT OR IGNORE to skip duplicates from resumed sessions)
-	// Skip messages we already have based on existingMessageCount
+	// Stored messages are recognised by uuid, never by position. A position
+	// count breaks whenever the parser's idea of which entries carry text
+	// changes between releases: the count no longer lines up with the file,
+	// and new messages in a growing session fall inside the "already have"
+	// window and are never stored. Matching by uuid also never touches a row
+	// that is already stored, which matters because for many users the
+	// database holds sessions whose source files no longer exist.
+	var storedStmt *sql.Stmt
+	if skipStored {
+		storedStmt, err = tx.Prepare(`SELECT EXISTS(SELECT 1 FROM messages WHERE uuid = ?)`)
+		if err != nil {
+			return fmt.Errorf("failed to prepare stored-message lookup: %w", err)
+		}
+		defer func() { _ = storedStmt.Close() }()
+	}
+
 	messagesInserted := 0
-	processedCount := 0
-	actualMessageCount := 0 // Track actual messages we'll insert (after all filtering)
+	parsedCount := 0 // messages in the file that carry text, stored or not
 
 	for _, msg := range session.Messages {
-		// Skip messages with no text content (tool_use/tool_result only)
+		// Skip messages with no indexable text (tool calls, tool output)
 		trimmed := strings.TrimSpace(msg.TextContent)
 		if trimmed == "" {
 			continue
 		}
+		parsedCount++
 
-		// Count messages we're processing (after filtering empty ones)
-		processedCount++
-
-		// If we already have this message, skip inserting it
-		if processedCount <= existingMessageCount {
-			// We already have this message in DB - skip INSERT
-			actualMessageCount++
-			continue
+		if storedStmt != nil {
+			var stored bool
+			if err := storedStmt.QueryRow(msg.UUID).Scan(&stored); err != nil {
+				return fmt.Errorf("failed to look up message %s: %w", msg.UUID, err)
+			}
+			if stored {
+				continue
+			}
 		}
-
-		// This is a new message we don't have yet - insert it
 
 		result, err := tx.Exec(`
 			INSERT INTO messages (
@@ -252,11 +270,21 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, existingMess
 		if err == nil && rowsAffected > 0 {
 			messagesInserted++
 		}
-		actualMessageCount++ // Count every message we process (whether inserted or already existed)
 	}
 
-	// Update the session's message_count with the ACTUAL count (not the bogus parsed value)
-	_, err = tx.Exec(`UPDATE sessions SET message_count = ? WHERE id = ?`, actualMessageCount, sessionDBID)
+	// message_count is the larger of the file's messages with text and the
+	// rows stored for the session. Each can exceed the other: stored rows
+	// include messages an earlier release kept that today's parser skips, and
+	// the file can hold messages stored under another session that shares
+	// their uuids (incremental syncs skip those rather than move them).
+	// Counting only one side could drop the count below one recorded earlier,
+	// and summaries compare against it to decide whether a session has grown.
+	// A replaced remote transcript has exactly its parsed rows, so its count
+	// can still fall when messages disappear upstream.
+	_, err = tx.Exec(`
+		UPDATE sessions SET message_count = MAX(?, (SELECT COUNT(*) FROM messages WHERE session_id = ?))
+		WHERE id = ?
+	`, parsedCount, sessionDBID, sessionDBID)
 	if err != nil {
 		return fmt.Errorf("failed to update message count: %w", err)
 	}
@@ -293,15 +321,14 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 
 	// Pre-load all session metadata for fast lookups (avoids N queries)
 	type sessionMeta struct {
-		mtime        time.Time
-		size         int64
-		messageCount int
-		hash         string
+		mtime time.Time
+		size  int64
+		hash  string
 	}
 	sessionMetadata := make(map[string]sessionMeta)
 
 	rows, err := i.db.Query(`
-		SELECT session_id, file_mtime, file_size, COALESCE(message_count, 0), COALESCE(file_hash, '')
+		SELECT session_id, file_mtime, file_size, COALESCE(file_hash, '')
 		FROM sessions
 	`)
 	if err != nil {
@@ -312,9 +339,8 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 		var sid string
 		var mtimeStr string
 		var size sql.NullInt64
-		var msgCount int
 		var hash string
-		if err := rows.Scan(&sid, &mtimeStr, &size, &msgCount, &hash); err != nil {
+		if err := rows.Scan(&sid, &mtimeStr, &size, &hash); err != nil {
 			_ = rows.Close()
 			return result, fmt.Errorf("failed to scan session metadata: %w", err)
 		}
@@ -326,10 +352,9 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 		}
 
 		sessionMetadata[sid] = sessionMeta{
-			mtime:        mtime,
-			size:         size.Int64,
-			messageCount: msgCount,
-			hash:         hash,
+			mtime: mtime,
+			size:  size.Int64,
+			hash:  hash,
 		}
 	}
 	_ = rows.Close()
@@ -349,12 +374,9 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 		sessionID := sessionFileID(file, provider)
 
 		metadata, exists := sessionMetadata[sessionID]
-		messageCount := 0
 		var statInfo os.FileInfo
 
 		if exists && !force {
-			messageCount = metadata.messageCount
-
 			// Fast path: mtime + size check (works on local disk, may miss on cloud drives)
 			fileInfo, err := os.Stat(file)
 			if err != nil {
@@ -423,7 +445,7 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 
 		fileInode, fileDevice, _ := getFileIdentity(file)
 
-		if err := i.ImportSession(session, messageCount, fileInode, fileDevice, currentHash, provider); err != nil {
+		if err := i.ImportSession(session, exists && !force, fileInode, fileDevice, currentHash, provider); err != nil {
 			result.addFailure(sessionID, err)
 			advance()
 			continue
@@ -486,11 +508,10 @@ func (i *Importer) ImportEnumerated(ctx context.Context, sessions []*ccsessions.
 			continue
 		}
 
-		// Pass existingMessageCount=0: messages carry stable, content-addressed
-		// UUIDs, so ImportSession's ON CONFLICT(uuid) dedups already-imported
-		// messages while still inserting real new ones without relying on
-		// append-only ordering (which breaks when an earlier turn is backfilled).
-		if err := i.ImportSession(session, 0, 0, 0, hash, provider); err != nil {
+		// Upsert every message: they carry stable, content-addressed UUIDs, so
+		// ON CONFLICT(uuid) dedups already-imported messages and refreshes text
+		// edited in place, while still inserting real new ones.
+		if err := i.ImportSession(session, false, 0, 0, hash, provider); err != nil {
 			result.addFailure(sessionID, err)
 			if progress != nil {
 				progress.Skip()
@@ -611,7 +632,7 @@ func (i *Importer) ImportRemote(ctx context.Context, refs []RemoteSessionRef, fe
 		if session.SessionID == "" {
 			session.SessionID = ref.ImportID
 		}
-		if err := i.importSession(session, 0, 0, 0, ref.Revision, provider, true); err != nil {
+		if err := i.importSession(session, false, 0, 0, ref.Revision, provider, true); err != nil {
 			result.addFailure(ref.ImportID, err)
 			if progress != nil {
 				progress.Skip()

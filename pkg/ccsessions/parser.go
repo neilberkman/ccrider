@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -62,6 +63,9 @@ type rawEntry struct {
 	GitBranch   string          `json:"gitBranch,omitempty"`
 	Version     string          `json:"version,omitempty"`
 	Entrypoint  string          `json:"entrypoint,omitempty"`
+	// ToolUseResult is Claude Code's structured record of the tool result on
+	// this line. Its shape depends on the tool; only asyncLaunch reads it.
+	ToolUseResult json.RawMessage `json:"toolUseResult,omitempty"`
 }
 
 // ParseFile parses a Claude Code session JSONL file.
@@ -97,6 +101,7 @@ func ParseFile(path string) (session *ParsedSession, err error) {
 	}
 
 	lineNum := 0
+	toolNames := make(map[string]string)
 	if err := ForEachLine(file, func(line []byte) error {
 		lineNum++
 
@@ -128,7 +133,7 @@ func ParseFile(path string) (session *ParsedSession, err error) {
 		}
 
 		// Parse message entries; silently skip unsupported message types
-		msg, err := parseMessage(&raw, lineNum)
+		msg, err := parseMessage(&raw, lineNum, toolNames)
 		if err != nil {
 			return nil
 		}
@@ -142,7 +147,81 @@ func ParseFile(path string) (session *ParsedSession, err error) {
 	return session, nil
 }
 
-func parseMessage(raw *rawEntry, sequence int) (*ParsedMessage, error) {
+// subagentTools names the tools whose result is a subagent's report: prose a
+// model wrote to answer a question. Those results are indexed, except the
+// receipt a background launch returns (see asyncLaunch). Every other tool's
+// output (file reads, command output, search hits, MCP payloads, including
+// ccrider's own search results) is left out of TextContent so it doesn't
+// crowd conversation out of search.
+//
+// A tool is identified by the tool_use earlier in the same file. A result
+// whose call isn't in the file is treated as an unnamed tool and not indexed.
+var subagentTools = map[string]bool{
+	"Agent": true,
+	"Task":  true, // the Agent tool's earlier name
+}
+
+// asyncLaunchPrefix opens the receipt Claude Code returns when an agent is
+// launched in the background, in versions that don't write a toolUseResult
+// for it. The agent's report arrives later as a <task-notification> message,
+// which is indexed as ordinary text.
+const asyncLaunchPrefix = "Async agent launched"
+
+// asyncLaunch reports whether a subagent tool result is only the receipt for
+// a background launch rather than the agent's report.
+func asyncLaunch(toolUseResult json.RawMessage, text string) bool {
+	var record struct {
+		Status  string `json:"status"`
+		IsAsync bool   `json:"isAsync"`
+	}
+	// toolUseResult is an object for Agent results; for other shapes the
+	// unmarshal fails and only the text is checked.
+	if json.Unmarshal(toolUseResult, &record) == nil && (record.Status == "async_launched" || record.IsAsync) {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(text), asyncLaunchPrefix)
+}
+
+// contentBlock is one block of a message's content array.
+type contentBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+	// tool_use blocks
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	// tool_result blocks. Content is a plain string or an array of blocks,
+	// depending on the tool.
+	ToolUseID string          `json:"tool_use_id,omitempty"`
+	Content   json.RawMessage `json:"content,omitempty"`
+}
+
+// toolResultText returns the text of a tool_result's content, which Claude
+// Code writes either as a plain string or as an array of content blocks.
+func toolResultText(content json.RawMessage) string {
+	if len(content) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(content, &s); err == nil {
+		return s
+	}
+	var blocks []contentBlock
+	if err := json.Unmarshal(content, &blocks); err != nil {
+		return ""
+	}
+	var parts []string
+	for _, b := range blocks {
+		if b.Type == "text" && b.Text != "" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// parseMessage parses one transcript entry. toolNames maps tool_use ids seen
+// so far in the file to their tool names; assistant entries add to it and user
+// entries read it to decide which tool results to index.
+func parseMessage(raw *rawEntry, sequence int, toolNames map[string]string) (*ParsedMessage, error) {
 	msg := &ParsedMessage{
 		UUID:        raw.UUID,
 		ParentUUID:  raw.ParentUUID,
@@ -169,27 +248,19 @@ func parseMessage(raw *rawEntry, sequence int) (*ParsedMessage, error) {
 	case "user":
 		// Try array format first (newer format with tool_use/tool_result)
 		var userMsgArray struct {
-			Role    string `json:"role"`
-			Content []struct {
-				Type    string `json:"type"`
-				Text    string `json:"text,omitempty"`
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text,omitempty"`
-				} `json:"content,omitempty"` // For tool_result blocks
-			} `json:"content"`
+			Content []contentBlock `json:"content"`
 		}
 		if err := json.Unmarshal(raw.Message, &userMsgArray); err == nil {
-			// Extract text from text blocks and tool_result blocks
 			for _, block := range userMsgArray.Content {
 				switch block.Type {
 				case "text":
 					msg.TextContent += block.Text + "\n"
 				case "tool_result":
-					// Extract text from nested content in tool_result
-					for _, nested := range block.Content {
-						if nested.Type == "text" && nested.Text != "" {
-							msg.TextContent += nested.Text + "\n"
+					// Only a subagent's report is indexed; see subagentTools.
+					if subagentTools[toolNames[block.ToolUseID]] {
+						text := toolResultText(block.Content)
+						if text != "" && !asyncLaunch(raw.ToolUseResult, text) {
+							msg.TextContent += text + "\n"
 						}
 					}
 				}
@@ -209,15 +280,19 @@ func parseMessage(raw *rawEntry, sequence int) (*ParsedMessage, error) {
 
 	case "assistant":
 		var assistantMsg struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text,omitempty"`
-			} `json:"content"`
+			Content []contentBlock `json:"content"`
 		}
 		if err := json.Unmarshal(raw.Message, &assistantMsg); err == nil {
 			for _, block := range assistantMsg.Content {
-				if block.Type == "text" {
+				switch block.Type {
+				case "text":
 					msg.TextContent += block.Text + "\n"
+				case "tool_use":
+					// Remembered so the matching tool_result, which names
+					// only the call id, can be judged by the tool's name.
+					if block.ID != "" {
+						toolNames[block.ID] = block.Name
+					}
 				}
 			}
 			msg.Sender = "assistant"
