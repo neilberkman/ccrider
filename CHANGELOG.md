@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.20.1] - 2026-12-05
+
+### Fixed
+
+- **Tool output no longer clutters search** ([#66](https://github.com/neilberkman/ccrider/pull/66)) — whether a tool's output was indexed depended on how Claude Code wrote it. Output from Bash, Read, Grep and Edit was left out, but MCP tool output was indexed, including ccrider's own search results, so a search could match the session that ran an earlier search instead of the one that holds the answer. Sessions synced from now on index a tool's output only when it is a subagent's report, and not the receipt a background agent returns at launch. Text typed beside a tool result is now kept. Tool output that earlier versions stored stays as it is: nothing is deleted or re-imported. Transcripts synced from now on don't show MCP tool output
+- **Sync stores every new message of a growing session** ([#66](https://github.com/neilberkman/ccrider/pull/66)) — sync skipped the first messages of a changed file, as many as it had counted at the previous sync. When the parser changed which messages carry text, that count no longer lined up with the file, and new messages could fall inside the skipped part and never be stored. Sync now recognises stored messages by id and never changes a stored row
+
 ## [1.20.0] - 2026-11-29
 
 ### Added
