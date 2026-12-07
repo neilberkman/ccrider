@@ -1920,6 +1920,66 @@ func TestBackfillEntrypoint(t *testing.T) {
 	}
 }
 
+// A ccrider started before its parser read Codex entrypoints keeps running
+// that code until it exits, and records "" for every Codex rollout it
+// imports, even after a newer ccrider has recorded entrypoints in the same
+// database. Every Codex rollout names its source, so backfill reads a ""
+// row's file again while the file exists.
+func TestBackfillEntrypointRereadsBlankRowsOfAlwaysRecordedSource(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "backfill.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	dir := t.TempDir()
+	for name, fixture := range map[string]string{"stale": "subagent_v2.jsonl", "unread": "sample.jsonl"} {
+		data, err := os.ReadFile("../../../pkg/codexsessions/testdata/" + fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".jsonl"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Exec(`
+		INSERT INTO sessions (session_id, project_path, provider, entrypoint) VALUES
+			('stale', '/p', 'codex', ''),
+			('unread', '/p', 'codex', NULL),
+			('gone', '/p', 'codex', ''),
+			('recorded', '/p', 'codex', 'exec'),
+			('other-provider', '/p', 'claude', '')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	backfill := func(src Source) {
+		t.Helper()
+		if err := New(database).BackfillEntrypoint(context.Background(), src); err != nil {
+			t.Fatalf("BackfillEntrypoint() error = %v", err)
+		}
+	}
+
+	src := Source{Path: dir, Provider: "codex", EntrypointFn: codexsessions.ReadEntrypoint}
+	backfill(src)
+	if got := entrypointOf(t, database, "stale"); got != (sql.NullString{String: "", Valid: true}) {
+		t.Errorf("without EntrypointAlwaysRecorded, stale entrypoint = %+v, want \"\" left alone", got)
+	}
+
+	src.EntrypointAlwaysRecorded = true
+	backfill(src)
+	want := map[string]sql.NullString{
+		"stale":          {String: "subagent", Valid: true},
+		"unread":         {String: "cli", Valid: true},
+		"gone":           {String: "", Valid: true},
+		"recorded":       {String: "exec", Valid: true},
+		"other-provider": {String: "", Valid: true},
+	}
+	for id, w := range want {
+		if got := entrypointOf(t, database, id); got != w {
+			t.Errorf("%s entrypoint = %+v, want %+v", id, got, w)
+		}
+	}
+}
+
 func TestSyncBackfillsEntrypointOfUnchangedSessions(t *testing.T) {
 	database, err := db.New(filepath.Join(t.TempDir(), "sync.db"))
 	if err != nil {
@@ -1980,6 +2040,9 @@ func TestDefaultSourcesCodexReadsEntrypoint(t *testing.T) {
 		if src.Provider == "codex" {
 			if src.EntrypointFn == nil {
 				t.Fatal("codex source has no EntrypointFn, so sync cannot backfill entrypoints")
+			}
+			if !src.EntrypointAlwaysRecorded {
+				t.Fatal("codex source lacks EntrypointAlwaysRecorded, so rows an older ccrider left blank are never read again")
 			}
 			return
 		}
