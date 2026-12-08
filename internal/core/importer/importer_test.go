@@ -2220,3 +2220,228 @@ func TestImportDirectory_IncrementalSyncSharedUUIDs(t *testing.T) {
 		t.Errorf("new message a3 stored under %s, want A", got)
 	}
 }
+
+// A Claude file that grew is continued from where its last parse stopped:
+// the whole-file parser is not called again, the new messages are stored
+// with the sequence numbers a whole parse gives them, and what only a whole
+// parse knows (the project path) is left alone. A rewritten file is parsed
+// whole again.
+func TestImportDirectory_GrownFileIsContinued(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "tail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	line := func(uuid, typ, cwd, ts, content string) string {
+		return fmt.Sprintf(`{"type":%q,"uuid":%q,"sessionId":"grow","cwd":%q,"timestamp":%q,"message":{"role":%q,"content":%s}}`+"\n",
+			typ, uuid, cwd, ts, typ, content)
+	}
+	head := line("u1", "user", "/proj/start", "2026-01-01T00:00:00Z", `"first prompt"`) +
+		line("a1", "assistant", "/proj/start", "2026-01-01T00:00:01Z", `[{"type":"text","text":"working"},{"type":"tool_use","id":"t1","name":"Agent","input":{}}]`)
+	tail := line("r1", "user", "/proj/start", "2026-01-01T00:00:02Z", `[{"type":"tool_result","tool_use_id":"t1","content":"subagent report"}]`) +
+		line("u2", "user", "/proj/later", "2026-01-01T00:05:00Z", `"second prompt"`)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "grow.jsonl")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wholeParses := 0
+	parse := func(p string) (*ccsessions.ParsedSession, error) {
+		wholeParses++
+		return ccsessions.ParseFile(p)
+	}
+	sync := func() {
+		t.Helper()
+		result, err := New(database).importDirectory(context.Background(), dir, nil, false, true, parse, ccsessions.ParseFileTail, "claude")
+		if err != nil || len(result.Failures) > 0 {
+			t.Fatalf("importDirectory() error = %v, failures = %v", err, result.Failures)
+		}
+	}
+	type row struct {
+		Text     string
+		Sequence int
+	}
+	stored := func() map[string]row {
+		t.Helper()
+		rows, err := database.Query(`SELECT m.uuid, m.text_content, m.sequence FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.session_id = 'grow'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		out := make(map[string]row)
+		for rows.Next() {
+			var uuid string
+			var r row
+			if err := rows.Scan(&uuid, &r.Text, &r.Sequence); err != nil {
+				t.Fatal(err)
+			}
+			r.Text = strings.TrimSpace(r.Text)
+			out[uuid] = r
+		}
+		return out
+	}
+	session := func() (projectPath, cwd, hash, state string, count int) {
+		t.Helper()
+		if err := database.QueryRow(`SELECT project_path, cwd, COALESCE(file_hash, ''), COALESCE(sync_state, ''), message_count FROM sessions WHERE session_id = 'grow'`).
+			Scan(&projectPath, &cwd, &hash, &state, &count); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	write(head)
+	sync()
+	if _, _, hash, state, _ := session(); wholeParses != 1 || state == "" || hash == "" {
+		t.Fatalf("first sync: whole parses = %d, sync_state = %q, file_hash = %q; want one parse that records both", wholeParses, state, hash)
+	}
+
+	write(head + tail)
+	sync()
+	if wholeParses != 1 {
+		t.Errorf("grown file: whole parses = %d, want it continued without one", wholeParses)
+	}
+	want := map[string]row{
+		"u1": {"first prompt", 1},
+		"a1": {"working", 2},
+		"r1": {"subagent report", 3}, // its Agent call is before the continuation point
+		"u2": {"second prompt", 4},
+	}
+	if got := stored(); !reflect.DeepEqual(got, want) {
+		t.Errorf("stored messages = %v, want %v", got, want)
+	}
+	projectPath, cwd, hash, _, count := session()
+	if projectPath != "/proj/start" || cwd != "/proj/later" || hash != "" || count != 4 {
+		t.Errorf("session: project_path = %q, cwd = %q, file_hash = %q, message_count = %d; want /proj/start, /proj/later, no hash, 4", projectPath, cwd, hash, count)
+	}
+
+	// Untouched content with a new mtime is continued too, and finds nothing.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if wholeParses != 1 || len(stored()) != 4 {
+		t.Errorf("touched file: whole parses = %d, messages = %d, want 1 and 4", wholeParses, len(stored()))
+	}
+
+	// A rewritten file can't be continued and is parsed whole.
+	write(line("u9", "user", "/proj/start", "2026-01-02T00:00:00Z", `"rewritten prompt, longer than the first one was"`) + head + tail)
+	sync()
+	if wholeParses != 2 {
+		t.Errorf("rewritten file: whole parses = %d, want 2", wholeParses)
+	}
+	if got := stored(); got["u9"].Text == "" || len(got) != 5 {
+		t.Errorf("rewritten file: stored = %v, want the new message added and the rest kept", got)
+	}
+}
+
+// A source with one file per session reads every session until a complete
+// import records its parser version, and from then on only the sessions
+// whose file changed.
+func TestPrepareSourceEnumeratesOnlyChangedSessions(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "changed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	imp := New(database)
+
+	mtime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	newSession := func(id, text string, size int64, mtime time.Time) *ccsessions.ParsedSession {
+		return &ccsessions.ParsedSession{
+			SessionID: id, ImportID: id, FileSize: size, FileMtime: mtime,
+			Messages: []ccsessions.ParsedMessage{{
+				UUID: id + "-" + text, Type: "user", Sender: "human",
+				TextContent: text, Timestamp: mtime, Sequence: 1,
+			}},
+		}
+	}
+	files := map[string]*ccsessions.ParsedSession{
+		"a": newSession("a", "one", 10, mtime),
+		"b": newSession("b", "two", 20, mtime),
+	}
+	fingerprint := "f1"
+	all, changedCalls := 0, 0
+	var parsed []string
+	src := Source{
+		Path:          "/data/antigravity",
+		Provider:      "antigravity",
+		ParserVersion: "1",
+		EnumerateFn: func() ([]*ccsessions.ParsedSession, error) {
+			all++
+			return []*ccsessions.ParsedSession{files["a"], files["b"]}, nil
+		},
+		EnumerateChangedFn: func(unchanged func(string, int64, time.Time) bool) ([]*ccsessions.ParsedSession, error) {
+			changedCalls++
+			parsed = nil
+			var out []*ccsessions.ParsedSession
+			for _, id := range []string{"a", "b"} {
+				if s := files[id]; !unchanged(id, s.FileSize, s.FileMtime) {
+					parsed = append(parsed, id)
+					out = append(out, s)
+				}
+			}
+			return out, nil
+		},
+		FingerprintFn: func() (string, error) { return fingerprint, nil },
+	}
+	sync := func() {
+		t.Helper()
+		prepared, err := imp.PrepareSource(context.Background(), src, false)
+		if err != nil {
+			t.Fatalf("PrepareSource() error = %v", err)
+		}
+		if result, err := prepared.Run(context.Background(), nil); err != nil || len(result.Failures) > 0 {
+			t.Fatalf("Run() error = %v, failures = %v", err, result.Failures)
+		}
+	}
+	messages := func() int {
+		t.Helper()
+		var n int
+		if err := database.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Nothing vouches for the stored sessions yet: every session is read.
+	sync()
+	if all != 1 || changedCalls != 0 || messages() != 2 {
+		t.Fatalf("first sync: all = %d, changed-only = %d, messages = %d; want 1, 0, 2", all, changedCalls, messages())
+	}
+
+	// One file grows: only it is read.
+	files["b"] = newSession("b", "two more", 25, mtime.Add(time.Minute))
+	fingerprint = "f2"
+	sync()
+	if all != 1 || changedCalls != 1 || !reflect.DeepEqual(parsed, []string{"b"}) || messages() != 3 {
+		t.Fatalf("changed sync: all = %d, changed-only = %d, parsed = %v, messages = %d; want 1, 1, [b], 3", all, changedCalls, parsed, messages())
+	}
+
+	// A file whose stat moved without new messages is read once more, then
+	// its recorded stat catches up and it is skipped.
+	files["a"] = newSession("a", "one", 12, mtime.Add(2*time.Minute))
+	fingerprint = "f3"
+	sync()
+	if !reflect.DeepEqual(parsed, []string{"a"}) {
+		t.Fatalf("stat-only change: parsed = %v, want [a]", parsed)
+	}
+	fingerprint = "f4"
+	sync()
+	if len(parsed) != 0 {
+		t.Fatalf("after stat refresh: parsed = %v, want none", parsed)
+	}
+
+	// A new parser version reads everything again.
+	src.ParserVersion = "2"
+	fingerprint = "f5"
+	sync()
+	if all != 2 {
+		t.Fatalf("new parser version: all = %d, want 2", all)
+	}
+}
