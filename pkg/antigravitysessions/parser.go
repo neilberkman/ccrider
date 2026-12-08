@@ -99,6 +99,19 @@ func DefaultRoot() string {
 // companion transcript_full.jsonl is intentionally excluded to avoid duplicate
 // sessions and excess tool-output indexing.
 func ParseAll(root string) ([]*ccsessions.ParsedSession, error) {
+	return ParseChanged(root, nil)
+}
+
+// ParseChanged is ParseAll without the transcripts that unchanged reports as
+// already imported. unchanged is given a conversation's id and its
+// transcript's current size and modification time, and returns true when a
+// transcript with that size and time has been imported. A transcript's
+// messages depend only on its own file, so one that hasn't changed has
+// nothing new to import. A nil unchanged parses every transcript.
+//
+// While one conversation is being written, this parses that transcript
+// instead of every conversation under root.
+func ParseChanged(root string, unchanged func(conversationID string, size int64, mtime time.Time) bool) ([]*ccsessions.ParsedSession, error) {
 	brainRoot := filepath.Join(root, "brain")
 	if _, err := os.Stat(brainRoot); err != nil {
 		if os.IsNotExist(err) {
@@ -107,14 +120,29 @@ func ParseAll(root string) ([]*ccsessions.ParsedSession, error) {
 		return nil, fmt.Errorf("stat Antigravity brain directory: %w", err)
 	}
 
-	index := loadWorkspaceIndex(root)
 	paths, err := transcriptPaths(brainRoot)
 	if err != nil {
 		return nil, fmt.Errorf("list Antigravity transcripts: %w", err)
 	}
 
-	sessions := make([]*ccsessions.ParsedSession, 0, len(paths))
+	// The workspace index is read only once a transcript needs parsing: it
+	// costs a pass over history.jsonl and a database query.
+	var index workspaceIndex
+	indexLoaded := false
+
+	sessions := make([]*ccsessions.ParsedSession, 0)
 	for _, path := range paths {
+		if unchanged != nil {
+			if id, ok := conversationIDFromTranscript(path, brainRoot); ok {
+				if info, err := os.Stat(path); err == nil && unchanged(id, info.Size(), info.ModTime()) {
+					continue
+				}
+			}
+		}
+		if !indexLoaded {
+			index = loadWorkspaceIndex(root)
+			indexLoaded = true
+		}
 		session, err := parseFile(path, brainRoot, index)
 		if err != nil {
 			return nil, err
@@ -161,6 +189,11 @@ func transcriptPaths(brainRoot string) ([]string, error) {
 // return something different for the same files, so fingerprints recorded
 // by an older ccrider stop matching and the next sync reads everything.
 const parserVersion = "2"
+
+// ParserVersion identifies what ParseAll returns for a given set of files.
+// A caller that skips unchanged transcripts with ParseChanged must parse
+// everything again when it changes.
+const ParserVersion = parserVersion
 
 // Fingerprint returns a digest of the size and modification time of every
 // file ParseAll reads from root: the transcripts, the workspace index files

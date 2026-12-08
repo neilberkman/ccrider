@@ -826,7 +826,7 @@ func TestImportSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
@@ -886,12 +886,12 @@ func TestImportSession_ResumedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session1, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session1, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
 
-	err = imp.ImportSession(session1, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session1, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() second import error = %v", err)
 	}
@@ -952,7 +952,7 @@ func TestImportSession_AgentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
@@ -996,7 +996,7 @@ func TestImportSession_CodexSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "codex")
+	err = imp.ImportSession(session, false, inode, device, hash, "codex")
 	if err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
@@ -1022,7 +1022,7 @@ func TestImportSession_CodexSession(t *testing.T) {
 	}
 
 	// Verify idempotent re-import
-	err = imp.ImportSession(session, 0, inode, device, hash, "codex")
+	err = imp.ImportSession(session, false, inode, device, hash, "codex")
 	if err != nil {
 		t.Fatalf("ImportSession() re-import error = %v", err)
 	}
@@ -1172,7 +1172,7 @@ func TestImportSession_ProviderStoredForClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = imp.ImportSession(session, 0, inode, device, hash, "claude")
+	err = imp.ImportSession(session, false, inode, device, hash, "claude")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1710,7 +1710,7 @@ func TestImportSession_CodexSubAgentResumesThroughRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := New(database).ImportSession(parsed, 0, 0, 0, "hash", "codex"); err != nil {
+	if err := New(database).ImportSession(parsed, false, 0, 0, "hash", "codex"); err != nil {
 		t.Fatalf("ImportSession() error = %v", err)
 	}
 
@@ -2142,4 +2142,386 @@ func TestDefaultSourcesFingerprintAntigravity(t *testing.T) {
 		}
 	}
 	t.Fatal("DefaultSources() has no antigravity source")
+}
+
+// An incremental sync of a grown file stores every new message and leaves
+// rows from earlier releases alone, even rows today's parser would skip (an
+// earlier release indexed array-form tool output). The positional skip this
+// replaced counted only messages the current parser keeps, so the count fell
+// out of line with the stored rows and new messages landed inside the
+// "already stored" window and were never stored.
+func TestImportDirectory_IncrementalSyncAfterParserChange(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "incremental.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	line := func(uuid, typ, content string) string {
+		return fmt.Sprintf(`{"type":%q,"uuid":%q,"sessionId":"grow","timestamp":"2026-01-01T00:00:00Z","message":{"role":%q,"content":%s}}`+"\n",
+			typ, uuid, typ, content)
+	}
+	head := line("u1", "user", `"first prompt"`) +
+		line("a1", "assistant", `[{"type":"text","text":"calling a tool"},{"type":"tool_use","id":"t1","name":"mcp__x__y","input":{}}]`) +
+		line("r1", "user", `[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"legacy tool output"}]}]`) +
+		line("a2", "assistant", `[{"type":"text","text":"first answer"}]`)
+	tail := line("u2", "user", `"second prompt"`) +
+		line("a3", "assistant", `[{"type":"text","text":"second answer"}]`)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "grow.jsonl")
+	if err := os.WriteFile(path, []byte(head), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imp := New(database)
+	if _, err := imp.ImportDirectory(context.Background(), dir, nil, false, true, ccsessions.ParseFile, "claude"); err != nil {
+		t.Fatalf("first ImportDirectory() error = %v", err)
+	}
+
+	// Store r1 the way an earlier release did.
+	var sessionDBID int64
+	if err := database.QueryRow(`SELECT id FROM sessions WHERE session_id = 'grow'`).Scan(&sessionDBID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`
+		INSERT INTO messages (uuid, session_id, type, sender, content, text_content, sequence)
+		VALUES ('r1', ?, 'user', 'human', '{}', 'legacy tool output', 3)`, sessionDBID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`UPDATE sessions SET message_count = 4 WHERE id = ?`, sessionDBID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte(head+tail), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := imp.ImportDirectory(context.Background(), dir, nil, false, true, ccsessions.ParseFile, "claude"); err != nil {
+		t.Fatalf("second ImportDirectory() error = %v", err)
+	}
+
+	rows, err := database.Query(`SELECT uuid, text_content FROM messages WHERE session_id = ? ORDER BY sequence`, sessionDBID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := make(map[string]string)
+	for rows.Next() {
+		var uuid, text string
+		if err := rows.Scan(&uuid, &text); err != nil {
+			t.Fatal(err)
+		}
+		stored[uuid] = text
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, uuid := range []string{"u1", "a1", "r1", "a2", "u2", "a3"} {
+		if _, ok := stored[uuid]; !ok {
+			t.Errorf("message %s not stored; stored = %v", uuid, stored)
+		}
+	}
+	if got := stored["r1"]; got != "legacy tool output" {
+		t.Errorf("earlier row r1 text = %q, want it left as stored", got)
+	}
+
+	var count int
+	if err := database.QueryRow(`SELECT message_count FROM sessions WHERE id = ?`, sessionDBID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 6 {
+		t.Errorf("message_count = %d, want 6 (every stored row)", count)
+	}
+}
+
+// When two session files share message uuids (a resumed copy of a session),
+// an incremental sync of either leaves the shared rows where they are stored
+// and still counts them, so message_count doesn't fall below an earlier value.
+func TestImportDirectory_IncrementalSyncSharedUUIDs(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "shared.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	line := func(session, uuid, typ, text string) string {
+		return fmt.Sprintf(`{"type":%q,"uuid":%q,"sessionId":%q,"timestamp":"2026-01-01T00:00:00Z","message":{"role":%q,"content":[{"type":"text","text":%q}]}}`+"\n",
+			typ, uuid, session, typ, text)
+	}
+	dir := t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name+".jsonl"), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := func() {
+		t.Helper()
+		if _, err := New(database).ImportDirectory(context.Background(), dir, nil, false, true, ccsessions.ParseFile, "claude"); err != nil {
+			t.Fatalf("ImportDirectory() error = %v", err)
+		}
+	}
+	count := func(session string) int {
+		t.Helper()
+		var n int
+		if err := database.QueryRow(`SELECT message_count FROM sessions WHERE session_id = ?`, session).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	owner := func(uuid string) string {
+		t.Helper()
+		var s string
+		if err := database.QueryRow(`SELECT s.session_id FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.uuid = ?`, uuid).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	shared := line("A", "u1", "user", "question") + line("A", "a1", "assistant", "answer")
+	write("A", shared)
+	sync()
+	// B is a resumed copy: it repeats A's messages, then continues. Importing
+	// it as a new session moves the shared rows to B.
+	write("B", shared+line("B", "u2", "user", "follow-up"))
+	sync()
+	before := count("A")
+
+	write("A", shared+line("A", "a3", "assistant", "more"))
+	sync()
+
+	if got := count("A"); got < before || got != 3 {
+		t.Errorf("A message_count = %d, want 3 (and not below %d)", got, before)
+	}
+	for _, uuid := range []string{"u1", "a1"} {
+		if got := owner(uuid); got != "B" {
+			t.Errorf("shared row %s moved to %s; an incremental sync must leave it under B", uuid, got)
+		}
+	}
+	if got := owner("a3"); got != "A" {
+		t.Errorf("new message a3 stored under %s, want A", got)
+	}
+}
+
+// A Claude file that grew is continued from where its last parse stopped:
+// the whole-file parser is not called again, the new messages are stored
+// with the sequence numbers a whole parse gives them, and what only a whole
+// parse knows (the project path) is left alone. A rewritten file is parsed
+// whole again.
+func TestImportDirectory_GrownFileIsContinued(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "tail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	line := func(uuid, typ, cwd, ts, content string) string {
+		return fmt.Sprintf(`{"type":%q,"uuid":%q,"sessionId":"grow","cwd":%q,"timestamp":%q,"message":{"role":%q,"content":%s}}`+"\n",
+			typ, uuid, cwd, ts, typ, content)
+	}
+	head := line("u1", "user", "/proj/start", "2026-01-01T00:00:00Z", `"first prompt"`) +
+		line("a1", "assistant", "/proj/start", "2026-01-01T00:00:01Z", `[{"type":"text","text":"working"},{"type":"tool_use","id":"t1","name":"Agent","input":{}}]`)
+	tail := line("r1", "user", "/proj/start", "2026-01-01T00:00:02Z", `[{"type":"tool_result","tool_use_id":"t1","content":"subagent report"}]`) +
+		line("u2", "user", "/proj/later", "2026-01-01T00:05:00Z", `"second prompt"`)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "grow.jsonl")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wholeParses := 0
+	parse := func(p string) (*ccsessions.ParsedSession, error) {
+		wholeParses++
+		return ccsessions.ParseFile(p)
+	}
+	sync := func() {
+		t.Helper()
+		result, err := New(database).importDirectory(context.Background(), dir, nil, false, true, parse, ccsessions.ParseFileTail, "claude")
+		if err != nil || len(result.Failures) > 0 {
+			t.Fatalf("importDirectory() error = %v, failures = %v", err, result.Failures)
+		}
+	}
+	type row struct {
+		Text     string
+		Sequence int
+	}
+	stored := func() map[string]row {
+		t.Helper()
+		rows, err := database.Query(`SELECT m.uuid, m.text_content, m.sequence FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.session_id = 'grow'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		out := make(map[string]row)
+		for rows.Next() {
+			var uuid string
+			var r row
+			if err := rows.Scan(&uuid, &r.Text, &r.Sequence); err != nil {
+				t.Fatal(err)
+			}
+			r.Text = strings.TrimSpace(r.Text)
+			out[uuid] = r
+		}
+		return out
+	}
+	session := func() (projectPath, cwd, hash, state string, count int) {
+		t.Helper()
+		if err := database.QueryRow(`SELECT project_path, cwd, COALESCE(file_hash, ''), COALESCE(sync_state, ''), message_count FROM sessions WHERE session_id = 'grow'`).
+			Scan(&projectPath, &cwd, &hash, &state, &count); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	write(head)
+	sync()
+	if _, _, hash, state, _ := session(); wholeParses != 1 || state == "" || hash == "" {
+		t.Fatalf("first sync: whole parses = %d, sync_state = %q, file_hash = %q; want one parse that records both", wholeParses, state, hash)
+	}
+
+	write(head + tail)
+	sync()
+	if wholeParses != 1 {
+		t.Errorf("grown file: whole parses = %d, want it continued without one", wholeParses)
+	}
+	want := map[string]row{
+		"u1": {"first prompt", 1},
+		"a1": {"working", 2},
+		"r1": {"subagent report", 3}, // its Agent call is before the continuation point
+		"u2": {"second prompt", 4},
+	}
+	if got := stored(); !reflect.DeepEqual(got, want) {
+		t.Errorf("stored messages = %v, want %v", got, want)
+	}
+	projectPath, cwd, hash, _, count := session()
+	if projectPath != "/proj/start" || cwd != "/proj/later" || hash != "" || count != 4 {
+		t.Errorf("session: project_path = %q, cwd = %q, file_hash = %q, message_count = %d; want /proj/start, /proj/later, no hash, 4", projectPath, cwd, hash, count)
+	}
+
+	// Untouched content with a new mtime is continued too, and finds nothing.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if wholeParses != 1 || len(stored()) != 4 {
+		t.Errorf("touched file: whole parses = %d, messages = %d, want 1 and 4", wholeParses, len(stored()))
+	}
+
+	// A rewritten file can't be continued and is parsed whole.
+	write(line("u9", "user", "/proj/start", "2026-01-02T00:00:00Z", `"rewritten prompt, longer than the first one was"`) + head + tail)
+	sync()
+	if wholeParses != 2 {
+		t.Errorf("rewritten file: whole parses = %d, want 2", wholeParses)
+	}
+	if got := stored(); got["u9"].Text == "" || len(got) != 5 {
+		t.Errorf("rewritten file: stored = %v, want the new message added and the rest kept", got)
+	}
+}
+
+// A source with one file per session reads every session until a complete
+// import records its parser version, and from then on only the sessions
+// whose file changed.
+func TestPrepareSourceEnumeratesOnlyChangedSessions(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "changed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	imp := New(database)
+
+	mtime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	newSession := func(id, text string, size int64, mtime time.Time) *ccsessions.ParsedSession {
+		return &ccsessions.ParsedSession{
+			SessionID: id, ImportID: id, FileSize: size, FileMtime: mtime,
+			Messages: []ccsessions.ParsedMessage{{
+				UUID: id + "-" + text, Type: "user", Sender: "human",
+				TextContent: text, Timestamp: mtime, Sequence: 1,
+			}},
+		}
+	}
+	files := map[string]*ccsessions.ParsedSession{
+		"a": newSession("a", "one", 10, mtime),
+		"b": newSession("b", "two", 20, mtime),
+	}
+	fingerprint := "f1"
+	all, changedCalls := 0, 0
+	var parsed []string
+	src := Source{
+		Path:          "/data/antigravity",
+		Provider:      "antigravity",
+		ParserVersion: "1",
+		EnumerateFn: func() ([]*ccsessions.ParsedSession, error) {
+			all++
+			return []*ccsessions.ParsedSession{files["a"], files["b"]}, nil
+		},
+		EnumerateChangedFn: func(unchanged func(string, int64, time.Time) bool) ([]*ccsessions.ParsedSession, error) {
+			changedCalls++
+			parsed = nil
+			var out []*ccsessions.ParsedSession
+			for _, id := range []string{"a", "b"} {
+				if s := files[id]; !unchanged(id, s.FileSize, s.FileMtime) {
+					parsed = append(parsed, id)
+					out = append(out, s)
+				}
+			}
+			return out, nil
+		},
+		FingerprintFn: func() (string, error) { return fingerprint, nil },
+	}
+	sync := func() {
+		t.Helper()
+		prepared, err := imp.PrepareSource(context.Background(), src, false)
+		if err != nil {
+			t.Fatalf("PrepareSource() error = %v", err)
+		}
+		if result, err := prepared.Run(context.Background(), nil); err != nil || len(result.Failures) > 0 {
+			t.Fatalf("Run() error = %v, failures = %v", err, result.Failures)
+		}
+	}
+	messages := func() int {
+		t.Helper()
+		var n int
+		if err := database.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Nothing vouches for the stored sessions yet: every session is read.
+	sync()
+	if all != 1 || changedCalls != 0 || messages() != 2 {
+		t.Fatalf("first sync: all = %d, changed-only = %d, messages = %d; want 1, 0, 2", all, changedCalls, messages())
+	}
+
+	// One file grows: only it is read.
+	files["b"] = newSession("b", "two more", 25, mtime.Add(time.Minute))
+	fingerprint = "f2"
+	sync()
+	if all != 1 || changedCalls != 1 || !reflect.DeepEqual(parsed, []string{"b"}) || messages() != 3 {
+		t.Fatalf("changed sync: all = %d, changed-only = %d, parsed = %v, messages = %d; want 1, 1, [b], 3", all, changedCalls, parsed, messages())
+	}
+
+	// A file whose stat moved without new messages is read once more, then
+	// its recorded stat catches up and it is skipped.
+	files["a"] = newSession("a", "one", 12, mtime.Add(2*time.Minute))
+	fingerprint = "f3"
+	sync()
+	if !reflect.DeepEqual(parsed, []string{"a"}) {
+		t.Fatalf("stat-only change: parsed = %v, want [a]", parsed)
+	}
+	fingerprint = "f4"
+	sync()
+	if len(parsed) != 0 {
+		t.Fatalf("after stat refresh: parsed = %v, want none", parsed)
+	}
+
+	// A new parser version reads everything again.
+	src.ParserVersion = "2"
+	fingerprint = "f5"
+	sync()
+	if all != 2 {
+		t.Fatalf("new parser version: all = %d, want 2", all)
+	}
 }

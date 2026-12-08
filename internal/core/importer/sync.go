@@ -52,8 +52,11 @@ type RemoteSource struct {
 // instead, which yields all sessions in one call. Cloud-backed providers set
 // Remote, allowing the importer to fetch only new or changed sessions.
 type Source struct {
-	Path          string
-	ParseFn       ParseFunc
+	Path    string
+	ParseFn ParseFunc
+	// ParseTailFn, for a file source whose parser records a SyncState,
+	// parses only what a file gained since its last import.
+	ParseTailFn   ParseTailFunc
 	EnumerateFn   EnumerateFunc
 	Remote        *RemoteSource
 	Provider      string
@@ -72,6 +75,18 @@ type Source struct {
 	// means a parser that did not read it imported the row, e.g. an older
 	// ccrider still running beside a newer one, so backfill reads it again.
 	EntrypointAlwaysRecorded bool
+	// EnumerateChangedFn is EnumerateFn for a provider that keeps one file
+	// per session and can leave out the sessions whose file has not changed.
+	// unchanged is given a session's import id and its file's current size
+	// and modification time, and reports whether that is the file already
+	// imported. Sync uses it in place of EnumerateFn once every session has
+	// been imported by a parser of ParserVersion.
+	EnumerateChangedFn func(unchanged func(importID string, size int64, mtime time.Time) bool) ([]*ccsessions.ParsedSession, error)
+	// ParserVersion changes whenever the provider's parser can return
+	// something different for the same files. Required with
+	// EnumerateChangedFn: sessions imported by another version are all read
+	// again.
+	ParserVersion string
 	// FingerprintFn returns a cheap digest of everything EnumerateFn reads.
 	// When it matches the digest recorded after the source's last complete
 	// import, an unforced sync skips the source without enumerating it.
@@ -96,6 +111,7 @@ func DefaultSources(ampEnabled bool) []Source {
 		sources = append(sources, Source{
 			Path:          claudePath,
 			ParseFn:       ccsessions.ParseFile,
+			ParseTailFn:   ccsessions.ParseFileTail,
 			Provider:      "claude",
 			SkipSubagents: true,
 			EntrypointFn:  ccsessions.ReadEntrypoint,
@@ -160,6 +176,10 @@ func DefaultSources(ampEnabled bool) []Source {
 				EnumerateFn: func() ([]*ccsessions.ParsedSession, error) {
 					return antigravitysessions.ParseAll(root.Path)
 				},
+				EnumerateChangedFn: func(unchanged func(string, int64, time.Time) bool) ([]*ccsessions.ParsedSession, error) {
+					return antigravitysessions.ParseChanged(root.Path, unchanged)
+				},
+				ParserVersion: antigravitysessions.ParserVersion,
 				FingerprintFn: func() (string, error) {
 					return antigravitysessions.Fingerprint(root.Path)
 				},
@@ -264,7 +284,32 @@ func (i *Importer) PrepareSource(ctx context.Context, src Source, force bool) (P
 				return unchangedPreparedSource(src), nil
 			}
 		}
-		sessions, err := src.EnumerateFn()
+		// A source with one file per session reads only the files that
+		// changed, once a complete import by this parser version vouches for
+		// what is stored.
+		changedOnly := false
+		if src.EnumerateChangedFn != nil && src.ParserVersion != "" && !force {
+			recorded, err := i.db.SourceFingerprint(src.Provider, parserVersionKey(src.Path))
+			if err != nil {
+				return PreparedSource{}, fmt.Errorf("read %s parser version: %w", src.Provider, err)
+			}
+			changedOnly = recorded == src.ParserVersion
+		}
+		var sessions []*ccsessions.ParsedSession
+		var err error
+		if changedOnly {
+			var stats map[string]fileStat
+			stats, err = i.sessionFileStats(src.Provider)
+			if err != nil {
+				return PreparedSource{}, err
+			}
+			sessions, err = src.EnumerateChangedFn(func(importID string, size int64, mtime time.Time) bool {
+				stat, ok := stats[importID]
+				return ok && sameFileStat(stat.size, stat.mtime, size, mtime)
+			})
+		} else {
+			sessions, err = src.EnumerateFn()
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return PreparedSource{}, ctx.Err()
@@ -282,12 +327,21 @@ func (i *Importer) PrepareSource(ctx context.Context, src Source, force bool) (P
 				if err := ctx.Err(); err != nil {
 					return ImportResult{}, err
 				}
-				result, err := i.ImportEnumerated(ctx, sessions, progress, force, src.Provider)
+				result, err := i.importEnumerated(ctx, sessions, progress, force, src.Provider, src.EnumerateChangedFn != nil)
 				// Only a complete import vouches for the fingerprint: a failed
 				// or deferred session must be read again next time.
-				if err == nil && fingerprint != "" && len(result.Failures) == 0 && len(result.Deferred) == 0 {
+				complete := err == nil && len(result.Failures) == 0 && len(result.Deferred) == 0
+				if complete && fingerprint != "" {
 					if err := i.db.SetSourceFingerprint(src.Provider, src.Path, fingerprint); err != nil {
 						return result, fmt.Errorf("record %s fingerprint: %w", src.Provider, err)
+					}
+				}
+				// A complete import of every session (not a changed-only
+				// one, which already rests on this record) vouches that
+				// what is stored came from this parser version.
+				if complete && !changedOnly && src.EnumerateChangedFn != nil && src.ParserVersion != "" {
+					if err := i.db.SetSourceFingerprint(src.Provider, parserVersionKey(src.Path), src.ParserVersion); err != nil {
+						return result, fmt.Errorf("record %s parser version: %w", src.Provider, err)
 					}
 				}
 				return result, err
@@ -313,7 +367,7 @@ func (i *Importer) PrepareSource(ctx context.Context, src Source, force bool) (P
 			if err := ctx.Err(); err != nil {
 				return ImportResult{}, err
 			}
-			result, err := i.ImportDirectory(ctx, src.Path, progress, force, src.SkipSubagents, src.ParseFn, src.Provider)
+			result, err := i.importDirectory(ctx, src.Path, progress, force, src.SkipSubagents, src.ParseFn, src.ParseTailFn, src.Provider)
 			if err != nil {
 				return result, err
 			}
@@ -330,6 +384,13 @@ func (i *Importer) PrepareSource(ctx context.Context, src Source, force bool) (P
 			return result, nil
 		},
 	}, nil
+}
+
+// parserVersionKey is the source_fingerprints path under which the parser
+// version of a source's last complete import of every session is recorded,
+// next to the source's own fingerprint.
+func parserVersionKey(path string) string {
+	return path + "#parser-version"
 }
 
 func skippedPreparedSource(src Source, warning error) PreparedSource {
