@@ -37,6 +37,11 @@ func (r *ImportResult) addFailure(id string, err error) {
 // Different providers (Claude, Codex) supply different implementations.
 type ParseFunc func(string) (*ccsessions.ParsedSession, error)
 
+// ParseTailFunc parses what a session file gained since the parse that
+// returned state (a ParsedSession.SyncState). ok is false when the file
+// can't be continued from state and must be parsed whole.
+type ParseTailFunc func(path, state string) (session *ccsessions.ParsedSession, ok bool, err error)
+
 // Importer handles importing sessions into the database
 type Importer struct {
 	db *db.DB
@@ -132,8 +137,8 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 			session_id, project_path, summary, leaf_uuid, cwd,
 			created_at, updated_at, message_count, file_hash,
 			file_size, file_mtime, file_inode, file_device, provider, resume_via,
-			entrypoint
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+			entrypoint, sync_state
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			project_path = excluded.project_path,
 			summary = excluded.summary,
@@ -147,7 +152,8 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 			file_device = excluded.file_device,
 			provider = excluded.provider,
 			resume_via = excluded.resume_via,
-			entrypoint = excluded.entrypoint
+			entrypoint = excluded.entrypoint,
+			sync_state = excluded.sync_state
 	`,
 		fileSessionID,
 		projectPath,
@@ -164,6 +170,7 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 		provider,
 		session.ResumeVia,
 		session.Entrypoint,
+		nullIfEmpty(session.SyncState),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert session: %w", err)
@@ -190,6 +197,50 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 		skipStored = false
 	}
 
+	messagesInserted, parsedCount, err := insertMessages(tx, sessionDBID, session.Messages, skipStored)
+	if err != nil {
+		return err
+	}
+
+	// message_count is the larger of the file's messages with text and the
+	// rows stored for the session. Each can exceed the other: stored rows
+	// include messages an earlier release kept that today's parser skips, and
+	// the file can hold messages stored under another session that shares
+	// their uuids (incremental syncs skip those rather than move them).
+	// Counting only one side could drop the count below one recorded earlier,
+	// and summaries compare against it to decide whether a session has grown.
+	// A replaced remote transcript has exactly its parsed rows, so its count
+	// can still fall when messages disappear upstream.
+	_, err = tx.Exec(`
+		UPDATE sessions SET message_count = MAX(?, (SELECT COUNT(*) FROM messages WHERE session_id = ?))
+		WHERE id = ?
+	`, parsedCount, sessionDBID, sessionDBID)
+	if err != nil {
+		return fmt.Errorf("failed to update message count: %w", err)
+	}
+
+	// Record import
+	_, err = tx.Exec(`
+		INSERT INTO import_log (file_path, file_hash, sessions_imported, messages_imported, status)
+		VALUES (?, ?, 1, ?, 'success')
+	`, session.FilePath, hash, messagesInserted)
+	if err != nil {
+		return fmt.Errorf("failed to record import: %w", err)
+	}
+
+	// Commit transaction
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit: %w", err)
+	}
+
+	return nil
+}
+
+// insertMessages stores a session's messages that carry text. With
+// skipStored, a message whose uuid is already in the database is left alone;
+// without it every message is upserted. It returns how many rows were
+// written and how many of messages carry text, stored or not.
+func insertMessages(tx *sql.Tx, sessionDBID int64, messages []ccsessions.ParsedMessage, skipStored bool) (messagesInserted, parsedCount int, _ error) {
 	// Stored messages are recognised by uuid, never by position. A position
 	// count breaks whenever the parser's idea of which entries carry text
 	// changes between releases: the count no longer lines up with the file,
@@ -199,17 +250,15 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 	// database holds sessions whose source files no longer exist.
 	var storedStmt *sql.Stmt
 	if skipStored {
+		var err error
 		storedStmt, err = tx.Prepare(`SELECT EXISTS(SELECT 1 FROM messages WHERE uuid = ?)`)
 		if err != nil {
-			return fmt.Errorf("failed to prepare stored-message lookup: %w", err)
+			return 0, 0, fmt.Errorf("failed to prepare stored-message lookup: %w", err)
 		}
 		defer func() { _ = storedStmt.Close() }()
 	}
 
-	messagesInserted := 0
-	parsedCount := 0 // messages in the file that carry text, stored or not
-
-	for _, msg := range session.Messages {
+	for _, msg := range messages {
 		// Skip messages with no indexable text (tool calls, tool output)
 		trimmed := strings.TrimSpace(msg.TextContent)
 		if trimmed == "" {
@@ -220,7 +269,7 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 		if storedStmt != nil {
 			var stored bool
 			if err := storedStmt.QueryRow(msg.UUID).Scan(&stored); err != nil {
-				return fmt.Errorf("failed to look up message %s: %w", msg.UUID, err)
+				return 0, 0, fmt.Errorf("failed to look up message %s: %w", msg.UUID, err)
 			}
 			if stored {
 				continue
@@ -262,7 +311,7 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 			msg.Version,
 		)
 		if err != nil {
-			return fmt.Errorf("failed to insert message %s: %w", msg.UUID, err)
+			return 0, 0, fmt.Errorf("failed to insert message %s: %w", msg.UUID, err)
 		}
 
 		// Check if the message was actually inserted
@@ -272,38 +321,146 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 		}
 	}
 
-	// message_count is the larger of the file's messages with text and the
-	// rows stored for the session. Each can exceed the other: stored rows
-	// include messages an earlier release kept that today's parser skips, and
-	// the file can hold messages stored under another session that shares
-	// their uuids (incremental syncs skip those rather than move them).
-	// Counting only one side could drop the count below one recorded earlier,
-	// and summaries compare against it to decide whether a session has grown.
-	// A replaced remote transcript has exactly its parsed rows, so its count
-	// can still fall when messages disappear upstream.
-	_, err = tx.Exec(`
-		UPDATE sessions SET message_count = MAX(?, (SELECT COUNT(*) FROM messages WHERE session_id = ?))
+	return messagesInserted, parsedCount, nil
+}
+
+// nullIfEmpty stores an empty string as NULL.
+func nullIfEmpty(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+// appendSession stores what a tail parse found in a session file that grew
+// since its last import: the new messages, the file's new stat and the
+// parser's new state. It leaves alone what only a whole-file parse knows (the
+// project path, the creation time, the first summary).
+func (i *Importer) appendSession(sessionID string, tail *ccsessions.ParsedSession) error {
+	tx, err := i.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var sessionDBID int64
+	if err := tx.QueryRow(`SELECT id FROM sessions WHERE session_id = ?`, sessionID).Scan(&sessionDBID); err != nil {
+		return fmt.Errorf("failed to get session ID: %w", err)
+	}
+
+	messagesInserted, _, err := insertMessages(tx, sessionDBID, tail.Messages, true)
+	if err != nil {
+		return err
+	}
+
+	// The last activity is the newest user or assistant message, as in a
+	// whole-file import. A tail without one leaves updated_at as it is.
+	var updatedAt time.Time
+	for _, msg := range tail.Messages {
+		if msg.Type != "user" && msg.Type != "assistant" {
+			continue
+		}
+		if msg.Timestamp.After(updatedAt) {
+			updatedAt = msg.Timestamp
+		}
+	}
+
+	// file_hash is the hash of the whole file, which a tail parse does not
+	// read. It is cleared rather than left naming older content; the next
+	// whole-file parse records it again.
+	if _, err := tx.Exec(`
+		UPDATE sessions SET
+			file_size = ?, file_mtime = ?, file_hash = '', sync_state = ?,
+			message_count = MAX(COALESCE(message_count, 0), (SELECT COUNT(*) FROM messages WHERE session_id = ?))
 		WHERE id = ?
-	`, parsedCount, sessionDBID, sessionDBID)
-	if err != nil {
-		return fmt.Errorf("failed to update message count: %w", err)
+	`, tail.FileSize, tail.FileMtime, nullIfEmpty(tail.SyncState), sessionDBID, sessionDBID); err != nil {
+		return fmt.Errorf("failed to update session: %w", err)
+	}
+	if !updatedAt.IsZero() {
+		if _, err := tx.Exec(`UPDATE sessions SET updated_at = ? WHERE id = ?`, updatedAt.UTC(), sessionDBID); err != nil {
+			return fmt.Errorf("failed to update session activity: %w", err)
+		}
+	}
+	if cwd := extractLastCwd(tail.Messages); cwd != "" {
+		if _, err := tx.Exec(`UPDATE sessions SET cwd = ? WHERE id = ?`, cwd, sessionDBID); err != nil {
+			return fmt.Errorf("failed to update session cwd: %w", err)
+		}
+	}
+	if tail.Summary != "" {
+		if _, err := tx.Exec(`UPDATE sessions SET summary = ?, leaf_uuid = ? WHERE id = ?`, tail.Summary, tail.LeafUUID, sessionDBID); err != nil {
+			return fmt.Errorf("failed to update session summary: %w", err)
+		}
 	}
 
-	// Record import
-	_, err = tx.Exec(`
-		INSERT INTO import_log (file_path, file_hash, sessions_imported, messages_imported, status)
-		VALUES (?, ?, 1, ?, 'success')
-	`, session.FilePath, hash, messagesInserted)
-	if err != nil {
-		return fmt.Errorf("failed to record import: %w", err)
+	if messagesInserted > 0 {
+		if _, err := tx.Exec(`
+			INSERT INTO import_log (file_path, file_hash, sessions_imported, messages_imported, status)
+			VALUES (?, '', 1, ?, 'success')
+		`, tail.FilePath, messagesInserted); err != nil {
+			return fmt.Errorf("failed to record import: %w", err)
+		}
 	}
 
-	// Commit transaction
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit: %w", err)
 	}
-
 	return nil
+}
+
+// parseStoredTime reads a file_mtime value back from the database, in either
+// layout the driver has written it.
+func parseStoredTime(value string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t, _ = time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", value)
+	}
+	return t
+}
+
+// sameFileStat reports whether a file's current size and modification time
+// are the ones recorded at its last import: the size is equal and the times
+// are within a second (a stored time can lose precision).
+func sameFileStat(storedSize int64, storedMtime time.Time, size int64, mtime time.Time) bool {
+	if storedMtime.IsZero() || storedSize != size {
+		return false
+	}
+	diff := mtime.Sub(storedMtime)
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff < time.Second
+}
+
+// fileStat is a session file's size and modification time as recorded at its
+// last import.
+type fileStat struct {
+	size  int64
+	mtime time.Time
+}
+
+// sessionFileStats returns the recorded file stat of every session of
+// provider, keyed by the session's import id.
+func (i *Importer) sessionFileStats(provider string) (map[string]fileStat, error) {
+	rows, err := i.db.Query(`
+		SELECT session_id, COALESCE(file_size, 0), COALESCE(file_mtime, '')
+		FROM sessions WHERE provider = ?
+	`, provider)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load session file stats: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	stats := make(map[string]fileStat)
+	for rows.Next() {
+		var sid, mtime string
+		var size int64
+		if err := rows.Scan(&sid, &size, &mtime); err != nil {
+			return nil, fmt.Errorf("failed to scan session file stats: %w", err)
+		}
+		stats[sid] = fileStat{size: size, mtime: parseStoredTime(mtime)}
+	}
+	return stats, rows.Err()
 }
 
 // ImportDirectory imports all sessions from a directory tree
@@ -313,6 +470,15 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 // provider identifies the agent for DB storage (e.g. "claude", "codex")
 // Returns structured per-file outcomes and any fatal setup or cancellation error.
 func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress ProgressCallback, force bool, skipSubagents bool, parseFn ParseFunc, provider string) (ImportResult, error) {
+	return i.importDirectory(ctx, dirPath, progress, force, skipSubagents, parseFn, nil, provider)
+}
+
+// importDirectory is ImportDirectory with an optional parseTailFn. When it
+// is set, a file that grew since its last import is continued from where
+// that parse stopped instead of being hashed and parsed from its first byte,
+// so syncing a session that is still being written costs what was appended
+// rather than the size of its transcript.
+func (i *Importer) importDirectory(ctx context.Context, dirPath string, progress ProgressCallback, force bool, skipSubagents bool, parseFn ParseFunc, parseTailFn ParseTailFunc, provider string) (ImportResult, error) {
 	result := ImportResult{}
 	files, err := sessionFiles(dirPath, skipSubagents, provider)
 	if err != nil {
@@ -321,14 +487,15 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 
 	// Pre-load all session metadata for fast lookups (avoids N queries)
 	type sessionMeta struct {
-		mtime time.Time
-		size  int64
-		hash  string
+		mtime     time.Time
+		size      int64
+		hash      string
+		syncState string
 	}
 	sessionMetadata := make(map[string]sessionMeta)
 
 	rows, err := i.db.Query(`
-		SELECT session_id, file_mtime, file_size, COALESCE(file_hash, '')
+		SELECT session_id, file_mtime, file_size, COALESCE(file_hash, ''), COALESCE(sync_state, '')
 		FROM sessions
 	`)
 	if err != nil {
@@ -339,22 +506,19 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 		var sid string
 		var mtimeStr string
 		var size sql.NullInt64
-		var hash string
-		if err := rows.Scan(&sid, &mtimeStr, &size, &hash); err != nil {
+		var hash, syncState string
+		if err := rows.Scan(&sid, &mtimeStr, &size, &hash, &syncState); err != nil {
 			_ = rows.Close()
 			return result, fmt.Errorf("failed to scan session metadata: %w", err)
 		}
 
-		var mtime time.Time
-		mtime, err = time.Parse(time.RFC3339Nano, mtimeStr)
-		if err != nil {
-			mtime, _ = time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", mtimeStr)
-		}
+		mtime := parseStoredTime(mtimeStr)
 
 		sessionMetadata[sid] = sessionMeta{
-			mtime: mtime,
-			size:  size.Int64,
-			hash:  hash,
+			mtime:     mtime,
+			size:      size.Int64,
+			hash:      hash,
+			syncState: syncState,
 		}
 	}
 	_ = rows.Close()
@@ -391,13 +555,35 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 			}
 			statInfo = fileInfo
 
-			mtimeDiff := fileInfo.ModTime().Sub(metadata.mtime)
-			if mtimeDiff < 0 {
-				mtimeDiff = -mtimeDiff
-			}
-			if !metadata.mtime.IsZero() && mtimeDiff < time.Second && fileInfo.Size() == metadata.size {
+			if sameFileStat(metadata.size, metadata.mtime, fileInfo.Size(), fileInfo.ModTime()) {
 				result.Skipped++
 				advance()
+				continue
+			}
+		}
+
+		// A file that only grew is continued from where its last parse
+		// stopped. When it can't be (no recorded state, or the file was
+		// rewritten), it takes the whole-file path below.
+		if parseTailFn != nil && exists && !force && metadata.syncState != "" {
+			tail, ok, err := parseTailFn(file, metadata.syncState)
+			if err == nil && ok {
+				if err := i.appendSession(sessionID, tail); err != nil {
+					result.addFailure(sessionID, err)
+					advance()
+					continue
+				}
+				result.Imported++
+				if progress != nil {
+					firstMsg := ""
+					if len(tail.Messages) > 0 {
+						firstMsg = tail.Messages[0].TextContent
+						if len(firstMsg) > 100 {
+							firstMsg = firstMsg[:97] + "..."
+						}
+					}
+					progress.Update(tail.Summary, firstMsg)
+				}
 				continue
 			}
 		}
@@ -474,21 +660,33 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 // last-updated time and message count) in place of a file hash: unchanged
 // sessions are skipped. Returns structured per-session outcomes.
 func (i *Importer) ImportEnumerated(ctx context.Context, sessions []*ccsessions.ParsedSession, progress ProgressCallback, force bool, provider string) (ImportResult, error) {
-	result := ImportResult{}
-	// Pre-load existing session hashes for fast skip checks.
-	existingHash := make(map[string]string)
+	return i.importEnumerated(ctx, sessions, progress, force, provider, false)
+}
 
-	rows, err := i.db.Query(`SELECT session_id, COALESCE(file_hash, '') FROM sessions`)
+// importEnumerated is ImportEnumerated. refreshStat is set for a source that
+// skips sessions by their file's stat (Source.EnumerateChangedFn): a session
+// whose messages are unchanged then has its recorded stat brought up to
+// date. Other sources don't record a per-session file (OpenCode stamps every
+// session with its one database's mtime), so their stat is left alone.
+func (i *Importer) importEnumerated(ctx context.Context, sessions []*ccsessions.ParsedSession, progress ProgressCallback, force bool, provider string, refreshStat bool) (ImportResult, error) {
+	result := ImportResult{}
+	// Pre-load existing session hashes and file stats for fast skip checks.
+	existingHash := make(map[string]string)
+	existingStat := make(map[string]fileStat)
+
+	rows, err := i.db.Query(`SELECT session_id, COALESCE(file_hash, ''), COALESCE(file_size, 0), COALESCE(file_mtime, '') FROM sessions`)
 	if err != nil {
 		return result, fmt.Errorf("failed to load session metadata: %w", err)
 	}
 	for rows.Next() {
-		var sid, hash string
-		if err := rows.Scan(&sid, &hash); err != nil {
+		var sid, hash, mtime string
+		var size int64
+		if err := rows.Scan(&sid, &hash, &size, &mtime); err != nil {
 			_ = rows.Close()
 			return result, fmt.Errorf("failed to scan session metadata: %w", err)
 		}
 		existingHash[sid] = hash
+		existingStat[sid] = fileStat{size: size, mtime: parseStoredTime(mtime)}
 	}
 	_ = rows.Close()
 
@@ -501,6 +699,21 @@ func (i *Importer) ImportEnumerated(ctx context.Context, sessions []*ccsessions.
 		hash := enumeratedSessionHash(sessionID, session)
 
 		if !force && existingHash[sessionID] == hash {
+			// The messages are the same but the file's stat may have moved (a
+			// step still in progress was appended). Record the current stat so
+			// a source that skips sessions by stat stops reading this one.
+			if stat := existingStat[sessionID]; refreshStat && !session.FileMtime.IsZero() && !sameFileStat(stat.size, stat.mtime, session.FileSize, session.FileMtime) {
+				if _, err := i.db.Exec(
+					`UPDATE sessions SET file_mtime = ?, file_size = ? WHERE session_id = ?`,
+					session.FileMtime, session.FileSize, sessionID,
+				); err != nil {
+					result.addFailure(sessionID, fmt.Errorf("refresh file metadata: %w", err))
+					if progress != nil {
+						progress.Skip()
+					}
+					continue
+				}
+			}
 			result.Skipped++
 			if progress != nil {
 				progress.Skip()

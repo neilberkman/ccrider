@@ -24,7 +24,8 @@ func (db *DB) initSchema() error {
 		file_mtime DATETIME,
 		provider TEXT DEFAULT 'claude',
 		resume_via TEXT,
-		entrypoint TEXT
+		entrypoint TEXT,
+		sync_state TEXT
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_sessions_session_id ON sessions(session_id);

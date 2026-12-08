@@ -1,8 +1,11 @@
 package ccsessions
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,9 +30,13 @@ type ParsedSession struct {
 	// `claude -p` runs). Empty when no record names it.
 	Entrypoint string
 	Messages   []ParsedMessage
-	FilePath   string
-	FileSize   int64
-	FileMtime  time.Time
+	// SyncState, when a parser sets it, is an opaque record of where the
+	// parse stopped. Handing it back to the parser's tail function parses
+	// only what the file gained since. Empty when the parser can't continue.
+	SyncState string
+	FilePath  string
+	FileSize  int64
+	FileMtime time.Time
 }
 
 // ParsedMessage represents a parsed JSONL message entry
@@ -71,6 +78,9 @@ type rawEntry struct {
 // ParseFile parses a Claude Code session JSONL file.
 // Corrupted or unparseable lines are silently skipped so that a single bad line
 // (e.g. null bytes from incomplete writes) doesn't discard the entire session.
+//
+// The returned session's SyncState records where the parse stopped, so a later
+// ParseFileTail can read only what was appended since.
 func ParseFile(path string) (session *ParsedSession, err error) {
 	file, ferr := os.Open(path)
 	if ferr != nil {
@@ -81,18 +91,71 @@ func ParseFile(path string) (session *ParsedSession, err error) {
 			err = fmt.Errorf("failed to close file: %w", cerr)
 		}
 	}()
+	return parseOpenFile(file, path, syncState{})
+}
 
+// ParseFileTail parses what was appended to a Claude Code session file since
+// the parse that produced state (a ParsedSession.SyncState). The returned
+// session holds only the new entries, numbered as a full parse would number
+// them, and its SyncState continues from the new end.
+//
+// ok is false when the file can't be continued from state: the state is
+// empty or from another format version, the file is shorter than it was, or
+// the bytes just before the recorded position are not the ones recorded, so
+// the file was rewritten rather than appended to. The caller then parses the
+// whole file with ParseFile.
+func ParseFileTail(path, state string) (session *ParsedSession, ok bool, err error) {
+	from, valid := decodeSyncState(state)
+	if !valid {
+		return nil, false, nil
+	}
+	file, ferr := os.Open(path)
+	if ferr != nil {
+		return nil, false, fmt.Errorf("failed to open file: %w", ferr)
+	}
+	defer func() {
+		if cerr := file.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("failed to close file: %w", cerr)
+		}
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to stat file: %w", err)
+	}
+	if info.Size() < from.Offset {
+		return nil, false, nil
+	}
+	anchor, err := anchorAt(file, from.Offset)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read file: %w", err)
+	}
+	if anchor != from.Anchor {
+		return nil, false, nil
+	}
+	session, err = parseOpenFile(file, path, from)
+	if err != nil {
+		return nil, false, err
+	}
+	return session, true, nil
+}
+
+// parseOpenFile parses file from the position in from (the zero state for
+// the whole file).
+func parseOpenFile(file *os.File, path string, from syncState) (*ParsedSession, error) {
 	// Get file info for metadata
 	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("failed to stat file: %w", err)
+	}
+	if _, err := file.Seek(from.Offset, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("failed to seek file: %w", err)
 	}
 
 	// Initialize session with filename-based ID
 	sessionID := filepath.Base(path)
 	sessionID = sessionID[:len(sessionID)-len(filepath.Ext(sessionID))]
 
-	session = &ParsedSession{
+	session := &ParsedSession{
 		SessionID: sessionID,
 		FilePath:  path,
 		FileSize:  info.Size(),
@@ -100,16 +163,25 @@ func ParseFile(path string) (session *ParsedSession, err error) {
 		Messages:  make([]ParsedMessage, 0),
 	}
 
-	lineNum := 0
-	toolNames := make(map[string]string)
-	if err := ForEachLine(file, func(line []byte) error {
+	// Calls to subagent tools that have no result yet. They are the only
+	// tool names a later entry can need, so they are what a continued parse
+	// carries over.
+	open := make(map[string]string, len(from.Open))
+	toolNames := make(map[string]string, len(from.Open))
+	for id, name := range from.Open {
+		open[id] = name
+		toolNames[id] = name
+	}
+
+	lineNum := from.Lines
+	parseLine := func(line []byte) {
 		lineNum++
 
 		var raw rawEntry
 		if err := json.Unmarshal(line, &raw); err != nil {
 			// Skip corrupted lines (null bytes, truncated writes, etc.)
 			// rather than discarding the entire session
-			return nil
+			return
 		}
 
 		if session.Entrypoint == "" {
@@ -124,7 +196,7 @@ func ParseFile(path string) (session *ParsedSession, err error) {
 			if raw.SessionID != "" {
 				session.SessionID = raw.SessionID
 			}
-			return nil
+			return
 		}
 
 		// Extract sessionId from messages if we haven't found it yet
@@ -133,17 +205,47 @@ func ParseFile(path string) (session *ParsedSession, err error) {
 		}
 
 		// Parse message entries; silently skip unsupported message types
-		msg, err := parseMessage(&raw, lineNum, toolNames)
+		msg, err := parseMessage(&raw, lineNum, toolNames, open)
 		if err != nil {
-			return nil
+			return
 		}
 
 		session.Messages = append(session.Messages, *msg)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("error reading file: %w", err)
 	}
 
+	// The state describes the file up to its last newline-terminated line.
+	// A final line without a newline is parsed too, as it always has been,
+	// but it may still be being written, so the next parse starts before it.
+	next := from
+	reader := bufio.NewReaderSize(file, 1024*1024)
+	offset := from.Offset
+	for {
+		line, err := reader.ReadBytes('\n')
+		terminated := len(line) > 0 && line[len(line)-1] == '\n'
+		if !terminated && len(line) > 0 {
+			next = syncState{Offset: offset, Lines: lineNum, Open: copyOpen(open)}
+		}
+		offset += int64(len(line))
+		text := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})
+		if len(text) > 0 {
+			parseLine(text)
+		}
+		if terminated {
+			next = syncState{Offset: offset, Lines: lineNum, Open: open}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("error reading file: %w", err)
+		}
+	}
+
+	next.Anchor, err = anchorAt(file, next.Offset)
+	if err != nil {
+		return nil, fmt.Errorf("error reading file: %w", err)
+	}
+	session.SyncState = next.encode()
 	return session, nil
 }
 
@@ -219,9 +321,10 @@ func toolResultText(content json.RawMessage) string {
 }
 
 // parseMessage parses one transcript entry. toolNames maps tool_use ids seen
-// so far in the file to their tool names; assistant entries add to it and user
-// entries read it to decide which tool results to index.
-func parseMessage(raw *rawEntry, sequence int, toolNames map[string]string) (*ParsedMessage, error) {
+// so far to their tool names; assistant entries add to it and user entries
+// read it to decide which tool results to index. open tracks the calls to
+// subagent tools that have no result yet.
+func parseMessage(raw *rawEntry, sequence int, toolNames, open map[string]string) (*ParsedMessage, error) {
 	msg := &ParsedMessage{
 		UUID:        raw.UUID,
 		ParentUUID:  raw.ParentUUID,
@@ -256,6 +359,7 @@ func parseMessage(raw *rawEntry, sequence int, toolNames map[string]string) (*Pa
 				case "text":
 					msg.TextContent += block.Text + "\n"
 				case "tool_result":
+					delete(open, block.ToolUseID)
 					// Only a subagent's report is indexed; see subagentTools.
 					if subagentTools[toolNames[block.ToolUseID]] {
 						text := toolResultText(block.Content)
@@ -292,6 +396,9 @@ func parseMessage(raw *rawEntry, sequence int, toolNames map[string]string) (*Pa
 					// only the call id, can be judged by the tool's name.
 					if block.ID != "" {
 						toolNames[block.ID] = block.Name
+						if subagentTools[block.Name] {
+							open[block.ID] = block.Name
+						}
 					}
 				}
 			}

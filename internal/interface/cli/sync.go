@@ -101,6 +101,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		sources = []importer.Source{{
 			Path:          sourcePath,
 			ParseFn:       ccsessions.ParseFile,
+			ParseTailFn:   ccsessions.ParseFileTail,
 			Provider:      "claude",
 			SkipSubagents: true,
 		}}

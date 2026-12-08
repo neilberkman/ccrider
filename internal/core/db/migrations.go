@@ -67,6 +67,11 @@ func (db *DB) migrate() error {
 		return err
 	}
 
+	// Migration 13: Where each session file's last parse stopped.
+	if err := db.migration013AddSyncStateColumn(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -406,6 +411,28 @@ func (db *DB) migration010AddEntrypointColumn() error {
 	}
 
 	_, err = db.conn.Exec(`ALTER TABLE sessions ADD COLUMN entrypoint TEXT`)
+	return err
+}
+
+// migration013AddSyncStateColumn adds sync_state, NULL on existing rows. A
+// parser that can continue a file from where it stopped (see
+// ccsessions.ParsedSession.SyncState) has its state stored here, so the next
+// sync of a file that only grew reads what was appended instead of the whole
+// file. NULL means the file is parsed whole the next time it changes, which
+// records the state; nothing is re-imported to fill it in.
+func (db *DB) migration013AddSyncStateColumn() error {
+	var count int
+	err := db.conn.QueryRow(`
+		SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name='sync_state'
+	`).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+
+	_, err = db.conn.Exec(`ALTER TABLE sessions ADD COLUMN sync_state TEXT`)
 	return err
 }
 

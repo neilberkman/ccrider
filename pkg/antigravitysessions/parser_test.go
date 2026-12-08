@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/neilberkman/ccrider/pkg/ccsessions"
 )
 
 func TestParseAll(t *testing.T) {
@@ -371,5 +373,50 @@ func TestAmbiguousCacheEntryWithoutRecordsIsStable(t *testing.T) {
 	seen := projectPaths(t, root)
 	if len(seen["continued"]) != 1 || !seen["continued"]["/redacted/a-first"] {
 		t.Errorf("continued: project paths %v, want only /redacted/a-first, the first candidate", seen["continued"])
+	}
+}
+
+// ParseChanged leaves out the transcripts the caller has already imported
+// and parses the rest; with nothing skipped it is ParseAll.
+func TestParseChangedSkipsUnchangedTranscripts(t *testing.T) {
+	root := t.TempDir()
+	writeTranscript(t, root, "conversation-a")
+	writeTranscript(t, root, "conversation-b")
+
+	ids := func(sessions []*ccsessions.ParsedSession) []string {
+		var out []string
+		for _, s := range sessions {
+			out = append(out, s.ImportID)
+		}
+		return out
+	}
+
+	all, err := ParseChanged(root, nil)
+	if err != nil {
+		t.Fatalf("ParseChanged(nil) error = %v", err)
+	}
+	if got := ids(all); len(got) != 2 {
+		t.Fatalf("ParseChanged(nil) sessions = %v, want both", got)
+	}
+
+	// The predicate is asked about each transcript with its current stat.
+	asked := map[string]int64{}
+	changed, err := ParseChanged(root, func(id string, size int64, mtime time.Time) bool {
+		if mtime.IsZero() {
+			t.Errorf("%s: zero modification time", id)
+		}
+		asked[id] = size
+		return id == "conversation-a"
+	})
+	if err != nil {
+		t.Fatalf("ParseChanged() error = %v", err)
+	}
+	if got := ids(changed); len(got) != 1 || got[0] != "conversation-b" {
+		t.Errorf("ParseChanged() sessions = %v, want only conversation-b", got)
+	}
+	for _, s := range all {
+		if asked[s.ImportID] != s.FileSize {
+			t.Errorf("%s: predicate saw size %d, session records %d", s.ImportID, asked[s.ImportID], s.FileSize)
+		}
 	}
 }
