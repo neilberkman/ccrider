@@ -28,6 +28,7 @@ SESSION LIST VIEW
   e            Export session (opens path dialog with default)
   E            Export session (blank path, type your own)
   o            Open session in new terminal tab
+  y            Copy session ID to clipboard
   /            Search messages
   a            Show/hide headless sessions (claude -p, SDK) in the list and search
   ?            Show this help
@@ -41,6 +42,7 @@ SESSION DETAIL VIEW
   f            Fork session (new session ID, replaces TUI)
   o            Open session in new terminal window
   c            Copy resume command to clipboard
+  y            Copy session ID to clipboard
   /            Search within session
   j/k          Scroll line by line
   d/u          Scroll half page
@@ -53,6 +55,7 @@ SEARCH VIEW
   Type         Enter search query (all keys work, min 2 chars)
   Ctrl+j/k     Navigate results (or use arrow keys ↑↓)
   Enter        Open selected session
+  Ctrl+y       Copy selected session's ID to clipboard
   esc          Back to session list
 
 Press any key to return to session list

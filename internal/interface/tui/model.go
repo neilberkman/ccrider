@@ -90,6 +90,10 @@ type Model struct {
 	// Status message (non-error feedback like export success)
 	statusMsg string
 
+	// notice is a one-line confirmation, such as a copied session id, shown
+	// in place of the current view's key hints until the next key press.
+	notice string
+
 	// Loading state
 	initialLoad bool // True until first sessionsLoadedMsg arrives
 
@@ -280,6 +284,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyMsg:
+		m.notice = ""
+
 		// If showing a status message, esc clears it
 		if m.statusMsg != "" {
 			if msg.String() == "esc" {
@@ -426,6 +432,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.searchNote = msg.note
 			m.searchPending = false
 		}
+		return m, nil
+
+	case sessionIDCopiedMsg:
+		if msg.err != nil {
+			m.statusMsg = "Cannot copy to clipboard in this environment.\n\nSession ID:\n\n" + msg.id
+			return m, nil
+		}
+		m.notice = "Copied session ID " + msg.id
 		return m, nil
 
 	case sessionLaunchedMsg:

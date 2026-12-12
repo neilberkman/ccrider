@@ -521,6 +521,23 @@ func TestFileIdentityProviderNames(t *testing.T) {
 	}
 }
 
+func TestCopyID(t *testing.T) {
+	tests := []struct {
+		sessionID string
+		want      string
+	}{
+		{"f8453df5-0038-40dd-9f30-50c37fafd06c", "f8453df5-0038-40dd-9f30-50c37fafd06c"},
+		{"rollout-2026-12-03T07-37-48-01a23c8d-fe97-7413-b4a4-82f5212e9d05", "01a23c8d-fe97-7413-b4a4-82f5212e9d05"},
+		{"ses_d9c4a7df2ffeDkJj6vocR0LmuH", "ses_d9c4a7df2ffeDkJj6vocR0LmuH"},
+		{"skill-injections", "skill-injections"},
+	}
+	for _, tt := range tests {
+		if got := CopyID(tt.sessionID); got != tt.want {
+			t.Errorf("CopyID(%q) = %q, want %q", tt.sessionID, got, tt.want)
+		}
+	}
+}
+
 func TestResumeTarget(t *testing.T) {
 	tests := []struct {
 		name      string
