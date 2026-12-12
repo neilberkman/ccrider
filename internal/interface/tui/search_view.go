@@ -32,6 +32,14 @@ func (m Model) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "ctrl+y":
+		// Copy the selected session's id. Letters go to the query, so this is
+		// a control key; the search input leaves ctrl+y unbound.
+		if !m.searchPending && len(m.searchResults) > 0 && m.searchSelectedIdx < len(m.searchResults) {
+			return m, copySessionID(m.searchResults[m.searchSelectedIdx].SessionID)
+		}
+		return m, nil
+
 	// Navigation: Use Ctrl+j/n or arrow keys (allow j/k/q to be typed in search)
 	// Note: Ctrl+k is left for textinput to handle (kills rest of line)
 	case "ctrl+j", "ctrl+n", "down":
@@ -230,8 +238,10 @@ func (m Model) viewSearch() string {
 
 	// Footer with comprehensive help
 	b.WriteString("\n\n")
-	if len(m.searchResults) > 0 {
-		b.WriteString("Ctrl+j/k or ↑↓: navigate | Enter: open session | esc: back to list | ?: help")
+	if m.notice != "" {
+		b.WriteString(m.notice)
+	} else if len(m.searchResults) > 0 {
+		b.WriteString("Ctrl+j/k or ↑↓: navigate | Enter: open session | Ctrl+y: copy session ID | esc: back to list | ?: help")
 	} else {
 		b.WriteString("Type to search (min 2 chars) | esc: back to list | ?: help")
 	}

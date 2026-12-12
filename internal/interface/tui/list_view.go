@@ -134,6 +134,13 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "y":
+		// Copy the selected session's id
+		if selected, ok := m.list.SelectedItem().(sessionListItem); ok {
+			return m, copySessionID(selected.session.ID)
+		}
+		return m, nil
+
 	case "/":
 		m.mode = searchView
 		return m, nil
@@ -240,7 +247,10 @@ func (m Model) viewList() string {
 		if m.showHeadless {
 			headlessKey = "a hide headless"
 		}
-		helpText = "↑/k up • ↓/j down • / filter • " + headlessKey + " • e export • q quit • ? more"
+		helpText = "↑/k up • ↓/j down • / filter • " + headlessKey + " • e export • y copy ID • q quit • ? more"
+		if m.notice != "" {
+			helpText = m.notice
+		}
 	}
 
 	if len(m.sessions) == 0 {

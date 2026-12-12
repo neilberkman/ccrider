@@ -307,6 +307,13 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "y":
+		// Copy the session's id
+		if m.currentSession != nil {
+			return m, copySessionID(m.currentSession.Session.ID)
+		}
+		return m, nil
+
 	case "o":
 		// Open in new terminal window
 		if m.currentSession != nil {
@@ -765,7 +772,11 @@ func (m Model) viewDetail() string {
 			}
 			resumeHints += " | o: open in new terminal | c: copy"
 		}
-		footer += "\n\ne: export" + resumeHints + " | /: search | j/k: scroll | esc: back | q: quit"
+		if m.notice != "" {
+			footer += "\n\n" + m.notice
+		} else {
+			footer += "\n\ne: export" + resumeHints + " | y: copy ID | /: search | j/k: scroll | esc: back | q: quit"
+		}
 		content += footer
 	}
 

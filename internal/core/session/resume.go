@@ -20,6 +20,15 @@ func stripToTrailingUUID(sessionID string) string {
 	return sessionID
 }
 
+// CopyID returns the id a person copies to refer to a session: the UUID at the
+// end of a stored id such as Codex's rollout-<timestamp>-<uuid>, or the stored
+// id itself when it doesn't end in one (Claude Code and most other providers
+// store the UUID already). ccrider takes the UUID back wherever it takes a
+// session id (see db.ResolveSessionID).
+func CopyID(sessionID string) string {
+	return stripToTrailingUUID(sessionID)
+}
+
 // ResumeTarget returns the session id a provider CLI is handed to resume a
 // session. resumeVia, recorded at import, names the session to resume in its
 // place when the CLI refuses a direct resume (Codex resumes a multi-agent v2
