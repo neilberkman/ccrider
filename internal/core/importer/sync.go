@@ -70,6 +70,11 @@ type Source struct {
 	// parsing the transcript. File sources that record Entrypoint set it so
 	// sync can backfill rows imported before the field existed.
 	EntrypointFn func(ctx context.Context, path string) (string, error)
+	// EntrypointAlwaysRecorded says every session file of this source names
+	// its entrypoint. A "" entrypoint on a row whose file still exists then
+	// means a parser that did not read it imported the row, e.g. an older
+	// ccrider still running beside a newer one, so backfill reads it again.
+	EntrypointAlwaysRecorded bool
 	// EnumerateChangedFn is EnumerateFn for a provider that keeps one file
 	// per session and can leave out the sessions whose file has not changed.
 	// unchanged is given a session's import id and its file's current size
@@ -121,6 +126,9 @@ func DefaultSources(ampEnabled bool) []Source {
 			Provider:      "codex",
 			SkipSubagents: false,
 			ResumeViaFn:   codexsessions.ReadResumeVia,
+			EntrypointFn:  codexsessions.ReadEntrypoint,
+			// Every rollout's session_meta names its source.
+			EntrypointAlwaysRecorded: true,
 		})
 	}
 
@@ -516,34 +524,43 @@ func summarizeIDs(ids []string, limit int) string {
 // rest are recorded. Progress commits per batch, so a cancelled run resumes
 // where it stopped on the next sync.
 func (i *Importer) BackfillResumeVia(ctx context.Context, src Source) error {
-	return i.backfillColumn(ctx, src, "resume_via", src.ResumeViaFn)
+	return i.backfillColumn(ctx, src, "resume_via", src.ResumeViaFn, false)
 }
 
 // BackfillEntrypoint records entrypoint for src's sessions imported before
 // the column existed (NULL rows), reading each file through src.EntrypointFn
 // instead of re-importing it. It follows the same rules as BackfillResumeVia.
+// When src.EntrypointAlwaysRecorded, it also reads again the "" rows whose
+// file still exists, and leaves "" rows whose file is gone untouched.
 func (i *Importer) BackfillEntrypoint(ctx context.Context, src Source) error {
 	return i.backfillColumn(ctx, src, "entrypoint", func(path string) (string, error) {
 		return src.EntrypointFn(ctx, path)
-	})
+	}, src.EntrypointAlwaysRecorded)
 }
 
 // backfillColumn fills the sessions column named column, for src's rows where
-// it is NULL, with read(path) of each session's file. column is always a
+// it is NULL, with read(path) of each session's file. With rereadBlank it also
+// fills rows where it is "" and the session's file exists. column is always a
 // constant from this package, never user input.
-func (i *Importer) backfillColumn(ctx context.Context, src Source, column string, read func(path string) (string, error)) error {
-	rows, err := i.db.Query(`SELECT session_id FROM sessions WHERE provider = ? AND `+column+` IS NULL`, src.Provider)
+func (i *Importer) backfillColumn(ctx context.Context, src Source, column string, read func(path string) (string, error), rereadBlank bool) error {
+	condition := column + ` IS NULL`
+	if rereadBlank {
+		condition = `(` + column + ` IS NULL OR ` + column + ` = '')`
+	}
+	rows, err := i.db.Query(`SELECT session_id, `+column+` IS NULL FROM sessions WHERE provider = ? AND `+condition, src.Provider)
 	if err != nil {
 		return fmt.Errorf("load sessions missing %s: %w", column, err)
 	}
+	// pending maps each session to whether its column is NULL (never read).
 	pending := make(map[string]bool)
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var unread bool
+		if err := rows.Scan(&id, &unread); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("scan session missing %s: %w", column, err)
 		}
-		pending[id] = true
+		pending[id] = unread
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
@@ -556,12 +573,19 @@ func (i *Importer) backfillColumn(ctx context.Context, src Source, column string
 	paths := make(map[string]string, len(pending))
 	files, err := sessionFiles(src.Path, src.SkipSubagents, src.Provider)
 	for _, path := range files {
-		if id := sessionFileID(path, src.Provider); pending[id] {
+		id := sessionFileID(path, src.Provider)
+		if _, ok := pending[id]; ok {
 			paths[id] = path
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("walk %s: %w", src.Path, err)
+	}
+	// A "" row whose file is gone was recorded that way on purpose.
+	for id, unread := range pending {
+		if _, found := paths[id]; !found && !unread {
+			delete(pending, id)
+		}
 	}
 
 	const batchSize = 500

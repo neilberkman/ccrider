@@ -88,10 +88,15 @@ type Session struct {
 	ResumeVia    string // Session to resume in place of this one; empty means itself
 }
 
-// HeadlessEntrypointPattern matches the entrypoints Claude Code records for
-// sessions started programmatically (`claude -p` records "sdk-cli"; the SDKs
-// record "sdk-ts" and "sdk-py") rather than by a person.
-const HeadlessEntrypointPattern = "sdk-%"
+// HeadlessEntrypoint returns an SQL condition, with its arguments, that is
+// true when the entrypoint in column records a session started
+// programmatically rather than by a person: Claude Code's `claude -p`
+// ("sdk-cli") and SDKs ("sdk-ts", "sdk-py"), and Codex's `codex exec`
+// ("exec") and sub-agents ("subagent"). It is never NULL, so NOT negates it.
+func HeadlessEntrypoint(column string) (string, []any) {
+	ep := "COALESCE(" + column + ", '')"
+	return "(" + ep + " LIKE ? OR " + ep + " IN (?, ?))", []any{"sdk-%", "exec", "subagent"}
+}
 
 // SummaryExpr computes a session's display summary with fallbacks: the LLM
 // one-line summary, then the stored llm_summary, then — when the recorded
@@ -150,7 +155,7 @@ var SummaryExpr = `COALESCE(
 type ListSessionsOptions struct {
 	ProjectPath  string // substring of the session's project path
 	Provider     string // exact provider name, e.g. "claude" or "codex"
-	HideHeadless bool   // exclude headless runs (claude -p, Agent SDK)
+	HideHeadless bool   // exclude headless runs (claude -p, Agent SDK, codex exec, Codex sub-agents)
 }
 
 // ListSessions returns all sessions, optionally filtered by project path,
@@ -248,8 +253,9 @@ func listSessionsFilter(opts ListSessionsOptions) (string, []interface{}) {
 		args = append(args, opts.Provider)
 	}
 	if opts.HideHeadless {
-		where += " AND COALESCE(s.entrypoint, '') NOT LIKE ?"
-		args = append(args, HeadlessEntrypointPattern)
+		headless, headlessArgs := HeadlessEntrypoint("s.entrypoint")
+		where += " AND NOT " + headless
+		args = append(args, headlessArgs...)
 	}
 	return where, args
 }
@@ -260,9 +266,10 @@ func listSessionsFilter(opts ListSessionsOptions) (string, []interface{}) {
 func (db *DB) CountHeadlessSessions(opts ListSessionsOptions) (int, error) {
 	opts.HideHeadless = false
 	where, args := listSessionsFilter(opts)
+	headless, headlessArgs := HeadlessEntrypoint("s.entrypoint")
 	var count int
-	err := db.QueryRow(`SELECT COUNT(*) FROM sessions s WHERE `+where+` AND COALESCE(s.entrypoint, '') LIKE ?`,
-		append(args, HeadlessEntrypointPattern)...).Scan(&count)
+	err := db.QueryRow(`SELECT COUNT(*) FROM sessions s WHERE `+where+` AND `+headless,
+		append(args, headlessArgs...)...).Scan(&count)
 	return count, err
 }
 

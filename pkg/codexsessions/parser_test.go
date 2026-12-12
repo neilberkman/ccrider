@@ -1,6 +1,7 @@
 package codexsessions
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -245,5 +246,52 @@ func TestParseFile_ResumeViaUsesFirstSessionMeta(t *testing.T) {
 	}
 	if via, err := ReadResumeVia("testdata/subagent_v2.jsonl"); err != nil || via != session.ResumeVia {
 		t.Errorf("ReadResumeVia() = %q, %v; want %q", via, err, session.ResumeVia)
+	}
+}
+
+// Entrypoint records how Codex started the thread: its source, with every
+// sub-agent shape recorded as "subagent".
+func TestParseFile_Entrypoint(t *testing.T) {
+	const id = "0199a001-0000-7000-8000-00000000e9e1"
+	meta := func(source string) string {
+		return `{"timestamp":"2026-10-05T00:02:00.119Z","type":"session_meta","payload":{"id":"` + id +
+			`","cwd":"/p","cli_version":"0.173.0","source":` + source + `}}` + "\n"
+	}
+	const userMsg = `{"timestamp":"2026-10-05T00:02:02.000Z","type":"event_msg","payload":{"type":"user_message","message":"hi"}}` + "\n"
+
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"cli", meta(`"cli"`), "cli"},
+		{"IDE extension", meta(`"vscode"`), "vscode"},
+		{"codex exec", meta(`"exec"`), "exec"},
+		{"thread_spawn sub-agent", meta(`{"subagent":{"thread_spawn":{"parent_thread_id":"p","depth":1}}}`), "subagent"},
+		{"review sub-agent", meta(`{"subagent":"review"}`), "subagent"},
+		{"no source", `{"timestamp":"2026-10-05T00:02:00.119Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"/p"}}` + "\n", ""},
+		{"fork of a sub-agent uses its own session_meta", meta(`"cli"`) + meta(`{"subagent":"review"}`), "cli"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout-2026-10-05T00-02-00-"+id+".jsonl")
+			if err := os.WriteFile(path, []byte(tt.content+userMsg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			session, err := ParseFile(path)
+			if err != nil {
+				t.Fatalf("ParseFile() error = %v", err)
+			}
+			if session.Entrypoint != tt.want {
+				t.Errorf("Entrypoint = %q, want %q", session.Entrypoint, tt.want)
+			}
+			ep, err := ReadEntrypoint(context.Background(), path)
+			if err != nil {
+				t.Fatalf("ReadEntrypoint() error = %v", err)
+			}
+			if ep != tt.want {
+				t.Errorf("ReadEntrypoint() = %q, want %q", ep, tt.want)
+			}
+		})
 	}
 }
