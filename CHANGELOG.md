@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.21.0] - 2026-12-12
+
+### Added
+
+- **Copy a session's ID from the TUI** ([#68](https://github.com/neilberkman/ccrider/pull/68)) — press `y` in the session list or a session's detail view, or `Ctrl+y` on a search result, to put the session's ID on the clipboard. A Codex session's ID is copied as the UUID at the end of its rollout name, which ccrider accepts wherever it takes a session ID. The key hints line confirms the copy until the next key press, and the TUI stays open. Without a usable clipboard, the ID is shown so it can be copied by hand
+
 ## [1.20.2] - 2026-12-07
 
 ### Fixed
