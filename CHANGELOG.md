@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.22.0] - 2026-12-14
+
+### Added
+
+- **Sessions in configured directories are imported** ([#70](https://github.com/neilberkman/ccrider/pull/70), [#69](https://github.com/neilberkman/ccrider/issues/69)) — sync read only each agent's default directory. It now also reads where the agent's settings point: `CLAUDE_CONFIG_DIR` and `~/.claude-<name>` for Claude Code, `CODEX_HOME` for Codex, and `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting for Pi. Every one of these directories that exists is read, so sessions written before a setting changed are still found. A directory reached by several paths, such as a link, is read once, and a session found in two directories is imported from its newer file. Stored sessions are untouched and nothing is re-imported. `watch` finds transcripts in the same directories. See [Session directories](docs/CONFIGURATION.md#session-directories)
+
+### Fixed
+
+- **A copied Pi session ID can be looked up** ([#70](https://github.com/neilberkman/ccrider/pull/70)) — the TUI copies a Pi session's ID as the UUID at the end of its file name, but ccrider matched a bare UUID only after a `-`, as in Codex rollout names, so `ccrider` commands and MCP tools couldn't find the session by it
+
 ## [1.21.0] - 2026-12-12
 
 ### Added
