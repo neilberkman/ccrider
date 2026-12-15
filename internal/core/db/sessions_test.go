@@ -97,6 +97,23 @@ func TestResolveSessionID(t *testing.T) {
 		}
 	})
 
+	t.Run("bare uuid resolves to pi file name", func(t *testing.T) {
+		piFull := "2026-06-18T13-47-19-786Z_019edafc-796a-79ce-a42b-f1d986bd3e8c"
+		if _, err := database.Exec(`
+			INSERT INTO sessions (session_id, project_path, summary, provider, created_at, updated_at)
+			VALUES (?, '/p', 's', 'pi', datetime('now'), datetime('now'))
+		`, piFull); err != nil {
+			t.Fatal(err)
+		}
+		got, err := database.ResolveSessionID("019edafc-796a-79ce-a42b-f1d986bd3e8c")
+		if err != nil {
+			t.Fatalf("ResolveSessionID() error = %v", err)
+		}
+		if got != piFull {
+			t.Errorf("got %q, want %q", got, piFull)
+		}
+	})
+
 	t.Run("unknown id returns ErrSessionNotFound", func(t *testing.T) {
 		_, err := database.ResolveSessionID("00000000-0000-0000-0000-000000000000")
 		if !errors.Is(err, ErrSessionNotFound) {

@@ -4,7 +4,21 @@ ccrider can be configured via files in `~/.config/ccrider/`.
 
 ## Config Files
 
-Pi sessions are imported from `~/.pi/agent/sessions/` when that directory exists. ccrider can search, list, serve through MCP, and resume Pi sessions with `pi --session <id>`; forked resumes use `pi --fork <id>`.
+### Session directories
+
+ccrider imports from every directory where a provider may have written sessions. It reads the same settings the agent does:
+
+| Provider | Directories |
+| --- | --- |
+| Claude Code | `~/.claude/projects/`, `$CLAUDE_CONFIG_DIR/projects/`, and `~/.claude-<name>/projects/` (accounts run side by side) |
+| Codex CLI | `~/.codex/sessions/` and `$CODEX_HOME/sessions/` |
+| Pi | `~/.pi/agent/sessions/`, `$PI_CODING_AGENT_DIR/sessions/`, `"sessionDir"` in the agent directory's `settings.json`, and `$PI_CODING_AGENT_SESSION_DIR` |
+
+All of a provider's directories that exist are read, not only the one the agent writes to now: sessions written before a setting changed stay where they were. A directory reached through more than one of these paths, such as a link, is read once. A session found in more than one directory is imported from its most recently modified file.
+
+ccrider sees an environment variable only when it is set in ccrider's own environment, for example exported in your shell profile. A variable set only for the agent, in an alias or wrapper script, isn't visible to ccrider or to the MCP server your agent starts. Pi's `settings.json` is read directly, so a `sessionDir` set there is found either way. A relative `sessionDir` is ignored, since Pi resolves it against each run's working directory, and so is Pi's `--session-dir` flag, which ccrider can't see.
+
+Pi sessions are searchable, listed, served through MCP, and resumed with `pi --session <id>`; forked resumes use `pi --fork <id>`.
 
 Antigravity CLI sessions are imported from `~/.gemini/antigravity-cli/brain/` when that directory exists. ccrider indexes each canonical `transcript.jsonl` and resumes it with `agy --conversation <id>`. Antigravity forks interactively after resuming with `/fork`.
 

@@ -14,9 +14,11 @@ var ErrSessionNotFound = errors.New("session not found")
 
 // ResolveSessionID maps user-supplied input to a canonical session_id.
 // An exact match always wins. Otherwise the input is treated as a bare
-// UUID and resolved by suffix match, so codex sessions whose primary key
-// is rollout-<timestamp>-<uuid> can be addressed by UUID alone — that is
-// the form agents see in summaries and in claude session IDs. Returns
+// UUID and resolved by suffix match, so sessions whose primary key is a file
+// name ending in the UUID — Codex rollout-<timestamp>-<uuid>, Pi
+// <timestamp>_<uuid> — can be addressed by UUID alone. That is the form
+// agents see in summaries and in claude session IDs, and the TUI copies.
+// Returns
 // ErrSessionNotFound when nothing matches, and an error naming the
 // candidates when more than one session shares the suffix.
 func (db *DB) ResolveSessionID(input string) (string, error) {
@@ -36,9 +38,9 @@ func (db *DB) ResolveSessionIDContext(ctx context.Context, input string) (string
 
 	rows, err := db.conn.QueryContext(ctx, `
 		SELECT session_id FROM sessions
-		WHERE substr(session_id, -(length(?) + 1)) = '-' || ?
+		WHERE substr(session_id, -(length(?) + 1)) IN ('-' || ?, '_' || ?)
 		LIMIT 5
-	`, input, input)
+	`, input, input, input)
 	if err != nil {
 		return "", err
 	}

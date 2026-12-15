@@ -470,17 +470,18 @@ func (i *Importer) sessionFileStats(provider string) (map[string]fileStat, error
 // provider identifies the agent for DB storage (e.g. "claude", "codex")
 // Returns structured per-file outcomes and any fatal setup or cancellation error.
 func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress ProgressCallback, force bool, skipSubagents bool, parseFn ParseFunc, provider string) (ImportResult, error) {
-	return i.importDirectory(ctx, dirPath, progress, force, skipSubagents, parseFn, nil, provider)
+	return i.importDirectory(ctx, []string{dirPath}, progress, force, skipSubagents, parseFn, nil, provider)
 }
 
 // importDirectory is ImportDirectory with an optional parseTailFn. When it
 // is set, a file that grew since its last import is continued from where
 // that parse stopped instead of being hashed and parsed from its first byte,
 // so syncing a session that is still being written costs what was appended
-// rather than the size of its transcript.
-func (i *Importer) importDirectory(ctx context.Context, dirPath string, progress ProgressCallback, force bool, skipSubagents bool, parseFn ParseFunc, parseTailFn ParseTailFunc, provider string) (ImportResult, error) {
+// rather than the size of its transcript. dirs are read as one source (see
+// sourceFiles).
+func (i *Importer) importDirectory(ctx context.Context, dirs []string, progress ProgressCallback, force bool, skipSubagents bool, parseFn ParseFunc, parseTailFn ParseTailFunc, provider string) (ImportResult, error) {
 	result := ImportResult{}
-	files, err := sessionFiles(dirPath, skipSubagents, provider)
+	files, err := sourceFiles(dirs, skipSubagents, provider)
 	if err != nil {
 		return result, fmt.Errorf("failed to walk directory: %w", err)
 	}

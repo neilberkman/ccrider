@@ -1,9 +1,12 @@
 package importer
 
 import (
+	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func sessionFileID(path, provider string) string {
@@ -12,6 +15,76 @@ func sessionFileID(path, provider string) string {
 		name = strings.TrimSuffix(name, ".zst")
 	}
 	return strings.TrimSuffix(name, ".jsonl")
+}
+
+// dirs lists every directory a file source reads: Path, then ExtraPaths.
+func (s Source) dirs() []string {
+	return append([]string{s.Path}, s.ExtraPaths...)
+}
+
+// sourceFiles lists the session files in dirs. A session found in more than
+// one directory is read only from its most recently modified file, so the
+// stored copy doesn't switch between files on every sync, with each switch
+// reading both in full. Within one directory, files are listed as
+// sessionFiles lists them. An extra directory that has gone since the source
+// was listed is passed over; the first directory must exist.
+func sourceFiles(dirs []string, skipSubagents bool, provider string) ([]string, error) {
+	if len(dirs) == 1 {
+		return sessionFiles(dirs[0], skipSubagents, provider)
+	}
+
+	perDir := make([][]string, len(dirs))
+	dirsByID := make(map[string]map[int]bool)
+	for d, dir := range dirs {
+		files, err := sessionFiles(dir, skipSubagents, provider)
+		if err != nil {
+			if d > 0 && errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		perDir[d] = files
+		for _, file := range files {
+			id := sessionFileID(file, provider)
+			if dirsByID[id] == nil {
+				dirsByID[id] = make(map[int]bool)
+			}
+			dirsByID[id][d] = true
+		}
+	}
+
+	// For a session in several directories, the directory holding its newest
+	// file keeps it; on a tie, the earlier directory does.
+	owner := make(map[string]int)
+	newest := make(map[string]time.Time)
+	for d, files := range perDir {
+		for _, file := range files {
+			id := sessionFileID(file, provider)
+			if len(dirsByID[id]) < 2 {
+				continue
+			}
+			info, err := os.Stat(file)
+			if err != nil {
+				continue
+			}
+			if best, ok := newest[id]; !ok || info.ModTime().After(best) {
+				newest[id] = info.ModTime()
+				owner[id] = d
+			}
+		}
+	}
+
+	var out []string
+	for d, files := range perDir {
+		for _, file := range files {
+			id := sessionFileID(file, provider)
+			if d2, shared := owner[id]; shared && d2 != d {
+				continue
+			}
+			out = append(out, file)
+		}
+	}
+	return out, nil
 }
 
 // sessionFiles is shared by discovery, import, and resume metadata backfills.

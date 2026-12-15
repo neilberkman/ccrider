@@ -131,7 +131,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 
-		fmt.Fprintf(os.Stderr, "Syncing %s sessions from: %s\n", prepared.Provider, prepared.Path)
+		fmt.Fprintf(os.Stderr, "Syncing %s sessions from: %s\n", prepared.Provider, strings.Join(append([]string{prepared.Path}, prepared.ExtraPaths...), ", "))
 		stat, statErr := os.Stderr.Stat()
 		interactive := statErr == nil && stat.Mode()&os.ModeCharDevice != 0
 		progress := importer.NewProgressReporter(os.Stderr, prepared.Total, interactive)
