@@ -52,8 +52,13 @@ type RemoteSource struct {
 // instead, which yields all sessions in one call. Cloud-backed providers set
 // Remote, allowing the importer to fetch only new or changed sessions.
 type Source struct {
-	Path    string
-	ParseFn ParseFunc
+	Path string
+	// ExtraPaths lists further directories a file source reads along with
+	// Path, such as a provider's configured session directory beside its
+	// default one. A session found in more than one is imported from its most
+	// recently modified file.
+	ExtraPaths []string
+	ParseFn    ParseFunc
 	// ParseTailFn, for a file source whose parser records a SyncState,
 	// parses only what a file gained since its last import.
 	ParseTailFn   ParseTailFunc
@@ -92,19 +97,20 @@ type Source struct {
 // are included when their data exists; Amp also requires explicit opt-in and
 // its CLI on PATH.
 func DefaultSources(ampEnabled bool) []Source {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	if _, err := os.UserHomeDir(); err != nil {
 		return []Source{}
 	}
 
 	var sources []Source
 
-	// Claude Code is gated on its directory like every other provider, so a
-	// machine that only runs OpenCode or Codex can still sync.
-	claudePath := filepath.Join(home, ".claude", "projects")
-	if _, err := os.Stat(claudePath); err == nil {
+	// Each file-based provider is gated on its directories like every other
+	// provider, so a machine that only runs OpenCode or Codex can still sync.
+	// The default directory is listed first, so a configured directory that
+	// leads to the same place keeps the path its sessions were imported from.
+	if dirs := ccsessions.ProjectDirs(); len(dirs) > 0 {
 		sources = append(sources, Source{
-			Path:          claudePath,
+			Path:          dirs[0],
+			ExtraPaths:    dirs[1:],
 			ParseFn:       ccsessions.ParseFile,
 			ParseTailFn:   ccsessions.ParseFileTail,
 			Provider:      "claude",
@@ -113,10 +119,10 @@ func DefaultSources(ampEnabled bool) []Source {
 		})
 	}
 
-	codexPath := filepath.Join(home, ".codex", "sessions")
-	if _, err := os.Stat(codexPath); err == nil {
+	if dirs := codexsessions.SessionDirs(); len(dirs) > 0 {
 		sources = append(sources, Source{
-			Path:          codexPath,
+			Path:          dirs[0],
+			ExtraPaths:    dirs[1:],
 			ParseFn:       codexsessions.ParseFile,
 			Provider:      "codex",
 			SkipSubagents: false,
@@ -149,10 +155,10 @@ func DefaultSources(ampEnabled bool) []Source {
 		})
 	}
 
-	piPath := filepath.Join(home, ".pi", "agent", "sessions")
-	if _, err := os.Stat(piPath); err == nil {
+	if dirs := pisessions.SessionDirs(); len(dirs) > 0 {
 		sources = append(sources, Source{
-			Path:          piPath,
+			Path:          dirs[0],
+			ExtraPaths:    dirs[1:],
 			ParseFn:       pisessions.ParseFile,
 			Provider:      pisessions.Provider,
 			SkipSubagents: false,
@@ -209,8 +215,10 @@ func DefaultSources(ampEnabled bool) []Source {
 type PreparedSource struct {
 	Provider string
 	Path     string
-	Total    int
-	Warning  error
+	// ExtraPaths are the source's further directories (see Source.ExtraPaths).
+	ExtraPaths []string
+	Total      int
+	Warning    error
 	// Unchanged reports that the source's fingerprint matches its last
 	// complete import, so there is nothing to import and Total is 0.
 	Unchanged bool
@@ -341,7 +349,7 @@ func (i *Importer) PrepareSource(ctx context.Context, src Source, force bool) (P
 		}, nil
 	}
 
-	files, err := sessionFiles(src.Path, src.SkipSubagents, src.Provider)
+	files, err := sourceFiles(src.dirs(), src.SkipSubagents, src.Provider)
 	if err != nil {
 		if ctx.Err() != nil {
 			return PreparedSource{}, ctx.Err()
@@ -352,14 +360,15 @@ func (i *Importer) PrepareSource(ctx context.Context, src Source, force bool) (P
 		return PreparedSource{}, err
 	}
 	return PreparedSource{
-		Provider: src.Provider,
-		Path:     src.Path,
-		Total:    len(files),
+		Provider:   src.Provider,
+		Path:       src.Path,
+		ExtraPaths: src.ExtraPaths,
+		Total:      len(files),
 		run: func(ctx context.Context, progress ProgressCallback) (ImportResult, error) {
 			if err := ctx.Err(); err != nil {
 				return ImportResult{}, err
 			}
-			result, err := i.importDirectory(ctx, src.Path, progress, force, src.SkipSubagents, src.ParseFn, src.ParseTailFn, src.Provider)
+			result, err := i.importDirectory(ctx, src.dirs(), progress, force, src.SkipSubagents, src.ParseFn, src.ParseTailFn, src.Provider)
 			if err != nil {
 				return result, err
 			}
@@ -554,14 +563,14 @@ func (i *Importer) backfillColumn(ctx context.Context, src Source, column string
 	}
 
 	paths := make(map[string]string, len(pending))
-	files, err := sessionFiles(src.Path, src.SkipSubagents, src.Provider)
+	files, err := sourceFiles(src.dirs(), src.SkipSubagents, src.Provider)
 	for _, path := range files {
 		if id := sessionFileID(path, src.Provider); pending[id] {
 			paths[id] = path
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("walk %s: %w", src.Path, err)
+		return fmt.Errorf("walk %s: %w", strings.Join(src.dirs(), ", "), err)
 	}
 
 	const batchSize = 500

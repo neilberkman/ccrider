@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/neilberkman/ccrider/internal/core/db"
+	"github.com/neilberkman/ccrider/pkg/ccsessions"
 	"github.com/neilberkman/ccrider/pkg/codexsessions"
 	"github.com/neilberkman/ccrider/pkg/sessionevents"
 )
@@ -102,60 +103,13 @@ func targetFor(provider, id string) (target, error) {
 	}
 }
 
-// claudeProjectDirs lists Claude Code projects directories:
-// $CLAUDE_CONFIG_DIR, ~/.claude and ~/.claude-<name>, each once even when
-// several are links to the same directory.
-func claudeProjectDirs() []string {
-	var roots []string
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
-		roots = append(roots, dir)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots, filepath.Join(home, ".claude"))
-		more, _ := filepath.Glob(filepath.Join(home, ".claude-*"))
-		roots = append(roots, more...)
-	}
-	return uniqueDirs(roots, "projects")
-}
-
-// codexSessionDirs lists Codex sessions directories: $CODEX_HOME and
-// ~/.codex, each once.
-func codexSessionDirs() []string {
-	var roots []string
-	if dir := os.Getenv("CODEX_HOME"); dir != "" {
-		roots = append(roots, dir)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots, filepath.Join(home, ".codex"))
-	}
-	return uniqueDirs(roots, "sessions")
-}
-
-func uniqueDirs(roots []string, sub string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, root := range roots {
-		dir := filepath.Join(root, sub)
-		real, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			continue
-		}
-		if info, err := os.Stat(real); err != nil || !info.IsDir() || seen[real] {
-			continue
-		}
-		seen[real] = true
-		out = append(out, dir)
-	}
-	return out
-}
-
-// locateClaude finds a Claude Code session's transcript. If several config
-// directories hold one, the most recently modified wins.
+// locateClaude finds a Claude Code session's transcript in the directories
+// sync imports from. If several hold one, the most recently modified wins.
 func locateClaude(ctx context.Context, sessionID string) (string, error) {
 	var best string
 	var bestMod time.Time
 	seen := map[string]bool{}
-	for _, dir := range claudeProjectDirs() {
+	for _, dir := range ccsessions.ProjectDirs() {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -187,7 +141,7 @@ func locateClaude(ctx context.Context, sessionID string) (string, error) {
 func codexCandidates(ctx context.Context, threadID string) []source {
 	var out []source
 	seen := map[string]bool{}
-	for _, dir := range codexSessionDirs() {
+	for _, dir := range codexsessions.SessionDirs() {
 		matches, _ := filepath.Glob(filepath.Join(dir, "*", "*", "*", "rollout-*"+threadID+"*.jsonl"))
 		for _, m := range matches {
 			if ctx.Err() != nil {

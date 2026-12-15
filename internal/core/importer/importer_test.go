@@ -124,6 +124,7 @@ func TestDefaultSourcesIncludesAmpWhenCLIExists(t *testing.T) {
 	home := t.TempDir()
 	binDir := t.TempDir()
 	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
 	t.Setenv("PATH", binDir)
 	if err := os.WriteFile(filepath.Join(binDir, "amp"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -146,6 +147,7 @@ func TestDefaultSourcesIncludesAmpWhenCLIExists(t *testing.T) {
 func TestDefaultSourcesOmitsAmpUntilEnabled(t *testing.T) {
 	binDir := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
+	clearProviderDirEnv(t)
 	t.Setenv("PATH", binDir)
 	if err := os.WriteFile(filepath.Join(binDir, "amp"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -756,6 +758,7 @@ func TestSyncAllPreservesDeferredDetailsWhenNextPreparationFails(t *testing.T) {
 func TestDefaultSourcesIncludesEachAntigravityStoreThatExists(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
 	// CLI and desktop stores exist; the IDE store does not.
 	for _, dir := range []string{"antigravity-cli", "antigravity"} {
 		if err := os.MkdirAll(filepath.Join(home, ".gemini", dir, "brain"), 0755); err != nil {
@@ -1040,6 +1043,7 @@ func TestImportSession_CodexSession(t *testing.T) {
 func TestDefaultSourcesIncludesPiWhenSessionDirExists(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
 	piDir := filepath.Join(home, ".pi", "agent", "sessions")
 	if err := os.MkdirAll(piDir, 0755); err != nil {
 		t.Fatal(err)
@@ -1065,6 +1069,7 @@ func TestDefaultSourcesIncludesPiWhenSessionDirExists(t *testing.T) {
 func TestDefaultSourcesOmitsPiWhenSessionDirMissing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
 
 	for _, src := range DefaultSources(false) {
 		if src.Provider == pisessions.Provider {
@@ -1676,6 +1681,7 @@ func TestImportRemoteDoesNotDeriveProjectFromSyntheticPath(t *testing.T) {
 func TestDefaultSourcesIncludesClaudeOnlyWhenProjectsDirExists(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
 
 	for _, src := range DefaultSources(false) {
 		if src.Provider == "claude" {
@@ -1700,6 +1706,7 @@ func TestDefaultSourcesIncludesClaudeOnlyWhenProjectsDirExists(t *testing.T) {
 
 func TestImportSession_CodexSubAgentResumesThroughRoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // no user config flags in the resume command
+	clearProviderDirEnv(t)
 	database, err := db.New(filepath.Join(t.TempDir(), "subagent.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1956,6 +1963,7 @@ func TestSyncBackfillsEntrypointOfUnchangedSessions(t *testing.T) {
 func TestDefaultSourcesClaudeReadsEntrypoint(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
 	if err := os.MkdirAll(filepath.Join(home, ".claude", "projects"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2050,6 +2058,7 @@ func TestPrepareSourceSkipsUnchangedFingerprint(t *testing.T) {
 func TestDefaultSourcesFingerprintAntigravity(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
 	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli", "brain"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2257,7 +2266,7 @@ func TestImportDirectory_GrownFileIsContinued(t *testing.T) {
 	}
 	sync := func() {
 		t.Helper()
-		result, err := New(database).importDirectory(context.Background(), dir, nil, false, true, parse, ccsessions.ParseFileTail, "claude")
+		result, err := New(database).importDirectory(context.Background(), []string{dir}, nil, false, true, parse, ccsessions.ParseFileTail, "claude")
 		if err != nil || len(result.Failures) > 0 {
 			t.Fatalf("importDirectory() error = %v, failures = %v", err, result.Failures)
 		}
@@ -2443,5 +2452,134 @@ func TestPrepareSourceEnumeratesOnlyChangedSessions(t *testing.T) {
 	sync()
 	if all != 2 {
 		t.Fatalf("new parser version: all = %d, want 2", all)
+	}
+}
+
+// A provider's directories are read as one source. A session in more than
+// one is imported from its newest file, and a sync that follows imports
+// nothing: the stored copy doesn't switch between the files on every pass,
+// reading both in full each time.
+func TestSourceWithSeveralDirectories(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "dirs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	line := func(uuid, text string) string {
+		return fmt.Sprintf(`{"type":"user","uuid":%q,"sessionId":"shared","cwd":"/proj","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":%q}}`+"\n", uuid, text)
+	}
+	write := func(path, data string, mtime time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	primary, extra := t.TempDir(), t.TempDir()
+	// "shared" is in both: an older copy in the primary directory and a
+	// newer, longer one in the extra directory.
+	write(filepath.Join(primary, "p", "shared.jsonl"), line("s1", "older copy"), base)
+	newer := filepath.Join(extra, "p", "shared.jsonl")
+	write(newer, line("s1", "older copy")+line("s2", "newer copy"), base.Add(time.Hour))
+	write(filepath.Join(primary, "p", "only-primary.jsonl"), line("p1", "primary session"), base)
+	write(filepath.Join(extra, "p", "only-extra.jsonl"), line("e1", "extra session"), base)
+
+	imp := New(database)
+	src := Source{
+		Path:       primary,
+		ExtraPaths: []string{extra, filepath.Join(t.TempDir(), "gone")},
+		ParseFn:    ccsessions.ParseFile,
+		Provider:   "claude",
+	}
+	sync := func() ImportResult {
+		t.Helper()
+		prepared, err := imp.PrepareSource(context.Background(), src, false)
+		if err != nil {
+			t.Fatalf("PrepareSource() error = %v", err)
+		}
+		if prepared.Total != 3 {
+			t.Fatalf("Total = %d, want 3 (each session once)", prepared.Total)
+		}
+		result, err := prepared.Run(context.Background(), nil)
+		if err != nil || len(result.Failures) != 0 {
+			t.Fatalf("Run() error = %v, failures = %v", err, result.Failures)
+		}
+		return result
+	}
+
+	if first := sync(); first.Imported != 3 {
+		t.Fatalf("first sync imported %d, want 3", first.Imported)
+	}
+	var fileSize int64
+	var count int
+	if err := database.QueryRow(`SELECT file_size, message_count FROM sessions WHERE session_id = 'shared'`).Scan(&fileSize, &count); err != nil {
+		t.Fatal(err)
+	}
+	newerInfo, err := os.Stat(newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileSize != newerInfo.Size() || count != 2 {
+		t.Errorf("shared session stored with size %d and %d messages, want the newer copy's %d and 2", fileSize, count, newerInfo.Size())
+	}
+
+	if second := sync(); second.Imported != 0 || second.Skipped != 3 {
+		t.Errorf("second sync = %+v, want nothing imported and 3 skipped", second)
+	}
+}
+
+func TestDefaultSourcesReadConfiguredDirectories(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	clearProviderDirEnv(t)
+	t.Setenv("USERPROFILE", home)
+	claudeConfig := filepath.Join(t.TempDir(), "claude")
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	piSessions := filepath.Join(t.TempDir(), "pi-sessions")
+	for _, dir := range []string{
+		filepath.Join(home, ".claude", "projects"),
+		filepath.Join(claudeConfig, "projects"),
+		filepath.Join(codexHome, "sessions"),
+		piSessions,
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeConfig)
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", piSessions)
+
+	got := make(map[string][]string)
+	for _, src := range DefaultSources(false) {
+		if src.ParseFn != nil {
+			got[src.Provider] = src.dirs()
+		}
+	}
+	want := map[string][]string{
+		"claude":            {filepath.Join(home, ".claude", "projects"), filepath.Join(claudeConfig, "projects")},
+		"codex":             {filepath.Join(codexHome, "sessions")},
+		pisessions.Provider: {piSessions},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("file sources read %q, want %q", got, want)
+	}
+}
+
+// clearProviderDirEnv unsets the variables that move a provider's session
+// directory, so a test that fakes HOME sees only what it creates, not the
+// configuration of whoever runs it.
+func clearProviderDirEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"} {
+		t.Setenv(name, "")
 	}
 }
