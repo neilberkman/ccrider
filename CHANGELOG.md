@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.23.1] - 2026-12-19
+
+### Changed
+
+- **Releases are built with Go 1.26.12** ([#71](https://github.com/neilberkman/ccrider/pull/71)) — they were built with Go 1.26.0, and `govulncheck` found 31 known vulnerabilities in the parts of its standard library that ccrider calls. It now finds none. Building from source still requires Go 1.26 or later
+- **Dependency updates** ([#71](https://github.com/neilberkman/ccrider/pull/71)) — mcp-go v1.10.0, which includes the fix for an advisory in v1.5.0 ([GO-2026-6911](https://pkg.go.dev/vuln/GO-2026-6911)), modernc.org/sqlite v1.64.0, bubbletea v1.3.11, the AWS SDK used for Bedrock summaries and langchaingo v0.1.18
+
 ## [1.23.0] - 2026-12-19
 
 ### Added
