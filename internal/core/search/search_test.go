@@ -495,6 +495,7 @@ func TestSearchHideHeadless(t *testing.T) {
 		{"interactive", "cli"},
 		{"headless", "sdk-cli"},
 		{"unclassified", ""},
+		{"codex-subagent", "subagent"},
 	} {
 		res, err := database.Exec(`
 			INSERT INTO sessions (session_id, project_path, summary, entrypoint, created_at, updated_at)
@@ -533,9 +534,9 @@ func TestSearchHideHeadless(t *testing.T) {
 		filters SearchFilters
 		want    []string
 	}{
-		{"text, headless shown", SearchFilters{Query: "deploy"}, []string{"headless", "interactive", "unclassified"}},
+		{"text, headless shown", SearchFilters{Query: "deploy"}, []string{"codex-subagent", "headless", "interactive", "unclassified"}},
 		{"text, headless hidden", SearchFilters{Query: "deploy", HideHeadless: true}, []string{"interactive", "unclassified"}},
-		{"filter-only, headless shown", SearchFilters{ProjectPath: "/test"}, []string{"headless", "interactive", "unclassified"}},
+		{"filter-only, headless shown", SearchFilters{ProjectPath: "/test"}, []string{"codex-subagent", "headless", "interactive", "unclassified"}},
 		{"filter-only, headless hidden", SearchFilters{ProjectPath: "/test", HideHeadless: true}, []string{"interactive", "unclassified"}},
 	} {
 		if got := ids(tc.filters); !reflect.DeepEqual(got, tc.want) {

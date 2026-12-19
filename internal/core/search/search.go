@@ -36,7 +36,7 @@ type SearchFilters struct {
 	ExcludeCurrent   bool   // If true with CurrentSessionID set, exclude that session
 	AfterDate        string // Only results after this timestamp (ISO 8601)
 	BeforeDate       string // Only results before this timestamp (ISO 8601)
-	HideHeadless     bool   // Exclude headless runs (claude -p, Agent SDK)
+	HideHeadless     bool   // Exclude headless runs (claude -p, Agent SDK, codex exec, Codex sub-agents)
 	// Role limits text matches to messages from one side of the
 	// conversation: RoleUser or RoleAssistant (aliases are accepted, see
 	// NormalizeRole). Empty matches both. A search with no query text lists
@@ -253,8 +253,9 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 	args := []interface{}{escapedQuery}
 	headlessCondition := ""
 	if hideHeadless {
-		headlessCondition = "AND m.session_id NOT IN (SELECT id FROM sessions WHERE entrypoint LIKE ?)"
-		args = append(args, db.HeadlessEntrypointPattern)
+		headless, headlessArgs := db.HeadlessEntrypoint("entrypoint")
+		headlessCondition = "AND m.session_id NOT IN (SELECT id FROM sessions WHERE " + headless + ")"
+		args = append(args, headlessArgs...)
 	}
 	// The role is applied before LIMIT too, so the other side's messages
 	// cannot take the places of the ones wanted.
@@ -436,8 +437,9 @@ func filterOnlySessions(ctx context.Context, database *db.DB, filters SearchFilt
 		args = append(args, filters.Provider)
 	}
 	if filters.HideHeadless {
-		query += " AND COALESCE(s.entrypoint, '') NOT LIKE ?"
-		args = append(args, db.HeadlessEntrypointPattern)
+		headless, headlessArgs := db.HeadlessEntrypoint("s.entrypoint")
+		query += " AND NOT " + headless
+		args = append(args, headlessArgs...)
 	}
 	// Date filtering done in Go due to timestamp format inconsistencies
 
