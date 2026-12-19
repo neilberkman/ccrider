@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.23.0] - 2026-12-19
+
+### Added
+
+- **The TUI hides `codex exec` runs and Codex sub-agents** ([#65](https://github.com/neilberkman/ccrider/pull/65)) — they now count as headless sessions, like `claude -p` runs, so they no longer fill the session list or TUI search. A Codex sub-agent's transcript starts with a copy of its parent's conversation, so each one was listed under the parent's first prompt and looked like a session you had started. Press `a` to show or hide them. The first sync after upgrading reads how each existing Codex session was started from the beginning of its rollout file, so sessions whose files have been deleted stay visible. `ccrider list`, `ccrider search` and the MCP server still return every session. Thanks to @penguinboi
+
 ## [1.22.0] - 2026-12-14
 
 ### Added
