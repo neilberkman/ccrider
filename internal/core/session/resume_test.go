@@ -15,6 +15,7 @@ func TestResumeBinary(t *testing.T) {
 		ProviderPi:          "pi",
 		ProviderAntigravity: "agy",
 		ProviderAmp:         "amp",
+		ProviderRovo:        "rovo",
 		"":                  "claude",
 		"unknown":           "claude",
 	}
@@ -76,6 +77,18 @@ func TestAntigravityResumeSpec(t *testing.T) {
 		if !SupportsFork(provider) {
 			t.Errorf("SupportsFork(%q) = false, want true", provider)
 		}
+	}
+}
+
+func TestRovoResume(t *testing.T) {
+	const id = "08d49ef2-7d64-431f-be89-5e0f334c781a"
+	spec := BuildResumeSpec(ProviderRovo, "rovo-"+id, false, nil)
+	if spec.Binary != "rovo" || spec.AcceptsPrompt || SupportsFork(ProviderRovo) {
+		t.Fatalf("unexpected Rovo resume spec: %#v", spec)
+	}
+	got := ResumeCommandIn("/my project's dir", ProviderRovo, "rovo-"+id, "ignore me", false, nil)
+	if want := "cd " + ShellQuote("/my project's dir") + " && rovo run --restore '" + id + "'"; got != want {
+		t.Fatalf("resume = %q, want %q", got, want)
 	}
 }
 

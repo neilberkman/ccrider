@@ -17,6 +17,7 @@ import (
 	"github.com/neilberkman/ccrider/pkg/copilotsessions"
 	"github.com/neilberkman/ccrider/pkg/opencodesessions"
 	"github.com/neilberkman/ccrider/pkg/pisessions"
+	"github.com/neilberkman/ccrider/pkg/rovosessions"
 )
 
 // DefaultRemoteSyncTimeout is the standard total budget for one remote source.
@@ -99,8 +100,8 @@ type Source struct {
 }
 
 // DefaultSources returns the standard import sources. Local optional providers
-// are included when their data exists; Amp also requires explicit opt-in and
-// its CLI on PATH.
+// are included when their data exists. Rovo and Amp require explicit opt-in,
+// and Amp also needs its CLI on PATH.
 func DefaultSources(ampEnabled bool) []Source {
 	if _, err := os.UserHomeDir(); err != nil {
 		return []Source{}
@@ -188,6 +189,22 @@ func DefaultSources(ampEnabled bool) []Source {
 				ParserVersion: antigravitysessions.ParserVersion,
 				FingerprintFn: func() (string, error) {
 					return antigravitysessions.Fingerprint(root.Path)
+				},
+			})
+		}
+	}
+
+	// Rovo stores workplace context alongside chat. Only read an explicit
+	// absolute directory, never an implicitly discovered account.
+	if dir := os.Getenv("CCRIDER_ROVO_DIR"); filepath.IsAbs(dir) {
+		dir = filepath.Clean(dir)
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+			sources = append(sources, Source{
+				Path:     dir,
+				Provider: rovosessions.Provider,
+				Optional: true,
+				EnumerateFn: func() ([]*ccsessions.ParsedSession, error) {
+					return rovosessions.ParseAll(dir)
 				},
 			})
 		}
