@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/pkg/antigravitysessions"
 	"github.com/neilberkman/ccrider/pkg/ccsessions"
 	"github.com/neilberkman/ccrider/pkg/codexsessions"
@@ -100,10 +101,11 @@ type Source struct {
 }
 
 // DefaultSources returns the standard import sources. Local optional providers
-// are included when their data exists. Rovo and Amp require explicit opt-in,
-// and Amp also needs its CLI on PATH.
-func DefaultSources(ampEnabled bool) []Source {
-	if _, err := os.UserHomeDir(); err != nil {
+// are included when their data exists. Rovo and Amp require explicit opt-in.
+// Background sync excludes remote sources even when enabled in config.toml.
+func DefaultSources(allowRemote bool) []Source {
+	home, err := os.UserHomeDir()
+	if err != nil {
 		return []Source{}
 	}
 
@@ -194,10 +196,13 @@ func DefaultSources(ampEnabled bool) []Source {
 		}
 	}
 
-	// Rovo stores workplace context alongside chat. Only read an explicit
-	// absolute directory, never an implicitly discovered account.
-	if dir := os.Getenv("CCRIDER_ROVO_DIR"); filepath.IsAbs(dir) {
-		dir = filepath.Clean(dir)
+	// Read the current opt-ins on each pass, including in long-running MCP servers.
+	cfg, err := config.Load()
+	if err != nil {
+		return sources
+	}
+	if cfg.RovoEnabled {
+		dir := filepath.Join(home, ".rovo", "sessions")
 		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
 			sources = append(sources, Source{
 				Path:     dir,
@@ -210,7 +215,7 @@ func DefaultSources(ampEnabled bool) []Source {
 		}
 	}
 
-	if ampEnabled {
+	if allowRemote && cfg.AmpEnabled {
 		if _, err := exec.LookPath("amp"); err != nil {
 			return sources
 		}

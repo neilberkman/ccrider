@@ -214,7 +214,7 @@ var providers = []providerInfo{
 		Name:        ProviderRovo,
 		Binary:      "rovo",
 		Product:     "Rovo CLI",
-		SourceHint:  "$CCRIDER_ROVO_DIR (opt-in)",
+		SourceHint:  "~/.rovo/sessions/ (opt-in)",
 		ConfigFlags: func(*config.Config) []string { return nil },
 		BuildSpec: func(sessionID string, fork bool, flags []string) ResumeSpec {
 			return ResumeSpec{

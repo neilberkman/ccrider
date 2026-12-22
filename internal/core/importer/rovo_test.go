@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/internal/core/db"
 )
 
@@ -32,19 +33,21 @@ func TestRovoSnapshotSync(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	source := func(value string) Source {
-		t.Setenv("CCRIDER_ROVO_DIR", value)
-		for _, src := range DefaultSources(false) {
+	source := func() Source {
+		for _, src := range DefaultSources(true) {
 			if src.Provider == "rovo" {
 				return src
 			}
 		}
 		return Source{}
 	}
-	if source("").Provider != "" || source(".rovo/sessions").Provider != "" {
-		t.Fatal("Rovo discovery requires an absolute opt-in directory")
+	if source().Provider != "" {
+		t.Fatal("Rovo discovery requires explicit opt-in")
 	}
-	src := source(root)
+	if err := config.Save(&config.Config{RovoEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	src := source()
 	if src.Path != root || src.EnumerateFn == nil {
 		t.Fatalf("missing Rovo source: %+v", src)
 	}

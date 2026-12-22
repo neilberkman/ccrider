@@ -17,6 +17,7 @@ IMPORTANT: This session has been inactive for {{time_since}}. Before proceeding:
 
 type Config struct {
 	AmpEnabled           bool
+	RovoEnabled          bool
 	ResumePromptTemplate string
 	TerminalCommand      string            // Custom command to spawn terminal (optional)
 	ClaudeFlags          []string          // Additional flags to pass to claude --resume
@@ -33,6 +34,7 @@ type Config struct {
 
 type tomlConfig struct {
 	AmpEnabled     bool              `toml:"amp_enabled"`
+	RovoEnabled    bool              `toml:"rovo_enabled"`
 	ClaudeFlags    []string          `toml:"claude_flags"`
 	CodexFlags     []string          `toml:"codex_flags"`
 	CopilotFlags   []string          `toml:"copilot_flags"`
@@ -67,6 +69,7 @@ func Load() (*Config, error) {
 		if _, err := toml.DecodeFile(tomlPath, &tc); err == nil {
 			cfg.ClaudeFlags = tc.ClaudeFlags
 			cfg.AmpEnabled = tc.AmpEnabled
+			cfg.RovoEnabled = tc.RovoEnabled
 			cfg.CodexFlags = tc.CodexFlags
 			cfg.CopilotFlags = tc.CopilotFlags
 			cfg.OpenCodeFlags = tc.OpenCodeFlags
@@ -107,6 +110,7 @@ func Save(cfg *Config) error {
 
 	tc := tomlConfig{
 		AmpEnabled:     cfg.AmpEnabled,
+		RovoEnabled:    cfg.RovoEnabled,
 		ClaudeFlags:    cfg.ClaudeFlags,
 		CodexFlags:     cfg.CodexFlags,
 		CopilotFlags:   cfg.CopilotFlags,

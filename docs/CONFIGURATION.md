@@ -24,9 +24,9 @@ Antigravity CLI sessions are imported from `~/.gemini/antigravity-cli/brain/` wh
 
 Antigravity IDE and desktop app conversations are imported from `~/.gemini/antigravity-ide/brain/` and `~/.gemini/antigravity/brain/` under the providers `antigravity-ide` and `antigravity-desktop`. `agy` cannot open conversations from either store, so ccrider indexes them for search and browsing and offers no resume command for them.
 
-Rovo CLI import is disabled by default. Set `CCRIDER_ROVO_DIR` to the absolute path of your sessions directory (for example, `$HOME/.rovo/sessions`) for the process that syncs. ccrider reads paired `metadata.json` and `session_context.json` files under UUID directories. It skips links, inconsistent IDs or workspaces, and incomplete pairs. Size limits are 256 KiB for metadata and 64 MiB for context.
+Rovo CLI import is disabled by default. Set `rovo_enabled = true` in `~/.config/ccrider/config.toml` to import from `~/.rovo/sessions/`. The CLI, TUI and background MCP server read this setting on each sync. ccrider reads paired `metadata.json` and `session_context.json` files under UUID directories. It skips links, inconsistent IDs or workspaces, and incomplete pairs. Size limits are 256 KiB for metadata and 64 MiB for context.
 
-The local database stores the ID, workspace, title, timestamps, file information and filtered messages. Only user prompts that match the recorded `prompts` list and subsequent assistant text are indexed. Tool calls, tool results, reasoning, system messages and unmatched user context are excluded. Visible messages and titles can still include sensitive information. MCP clients can read imported conversations. Unsetting the variable stops future imports and leaves existing records searchable. A valid updated snapshot replaces previous messages, while removing or corrupting the source keeps the last successful import.
+The local database stores the ID, workspace, title, timestamps, file information and filtered messages. Only user prompts that match the recorded `prompts` list and subsequent assistant text are indexed. Tool calls, tool results, reasoning, system messages and unmatched user context are excluded. Visible messages and titles can still include sensitive information. MCP clients can read imported conversations. Setting `rovo_enabled = false` stops future imports and leaves existing records searchable. A valid updated snapshot replaces previous messages, while removing or corrupting the source keeps the last successful import.
 
 Amp cloud import is an explicit privacy opt-in. Set `amp_enabled = true` in `config.toml` and install/authenticate the `amp` CLI. ccrider uses `amp threads list` for change detection, exports only new or changed threads, and resumes with `amp threads continue <id>`. Enabling it downloads searchable thread text into the local SQLite database. MCP requests never refresh cloud sources and only use cached Amp data.
 
@@ -34,13 +34,16 @@ Amp cloud import is an explicit privacy opt-in. Set `amp_enabled = true` in `con
 
 Main configuration file for global settings.
 
-`amp_enabled` is a boolean and defaults to `false`.
+`amp_enabled` and `rovo_enabled` are booleans and default to `false`.
 
 **Location**: `~/.config/ccrider/config.toml`
 
 **Example**:
 
 ```toml
+# Opt in to local Rovo CLI session import
+# rovo_enabled = true
+
 # Additional flags to pass to every claude --resume command
 claude_flags = ["--dangerously-skip-permissions"]
 

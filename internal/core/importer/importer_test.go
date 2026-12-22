@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/internal/core/db"
 	"github.com/neilberkman/ccrider/internal/core/search"
 	"github.com/neilberkman/ccrider/internal/core/session"
@@ -130,6 +131,14 @@ func TestDefaultSourcesIncludesAmpWhenCLIExists(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := config.Save(&config.Config{AmpEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range DefaultSources(false) {
+		if source.Provider == ampProvider {
+			t.Fatal("background sync included Amp")
+		}
+	}
 	for _, source := range DefaultSources(true) {
 		if source.Provider == "amp" {
 			if source.Remote == nil || source.Remote.List == nil || source.Remote.Fetch == nil {
@@ -152,9 +161,9 @@ func TestDefaultSourcesOmitsAmpUntilEnabled(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(binDir, "amp"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range DefaultSources(false) {
+	for _, source := range DefaultSources(true) {
 		if source.Provider == ampProvider {
-			t.Fatal("DefaultSources(false) included Amp")
+			t.Fatal("sync included Amp without opt-in")
 		}
 	}
 }

@@ -390,3 +390,37 @@ func TestFormatOpenSessionsResponseDropsMostIdleWhenOverBudget(t *testing.T) {
 		t.Fatalf("expected only the %d least-idle sessions (idle < %d), got max idle %d", kept, kept*100, maxKeptIdle)
 	}
 }
+
+func TestServerSyncerUsesRovoConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	const id = "08d49ef2-7d64-431f-be89-5e0f334c781a"
+	dir := filepath.Join(home, ".rovo", "sessions", id)
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "metadata.json"), fmt.Sprintf(`{"workspace_path":%q}`, home))
+	write(filepath.Join(dir, "session_context.json"), `{"id":"`+id+`","prompts":["garden"],
+		"message_history":[{"kind":"request","parts":[{"part_kind":"user-prompt","content":"garden"}]}]}`)
+
+	database, err := db.New(filepath.Join(home, "cached.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	syncer := newServerSyncer(database)
+	// A server started before the opt-in must pick it up on the next pass.
+	write(filepath.Join(home, ".config", "ccrider", "config.toml"), "rovo_enabled = true\n")
+	refreshBeforeRead(t.Context(), syncer)
+	sessions, err := database.ListSessions(db.ListSessionsOptions{Provider: "rovo"})
+	if err != nil || len(sessions) != 1 || sessions[0].SessionID != "rovo-"+id {
+		t.Fatalf("Rovo sessions = %+v, err = %v", sessions, err)
+	}
+}
