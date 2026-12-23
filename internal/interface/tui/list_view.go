@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dustin/go-humanize"
+	"github.com/mattn/go-runewidth"
 )
 
 type sessionListItem struct {
@@ -232,9 +233,7 @@ func (m Model) viewList() string {
 			if maxSessionLen < 10 {
 				maxSessionLen = 10 // Minimum useful length
 			}
-			if len(sessionInfo) > maxSessionLen {
-				sessionInfo = sessionInfo[:maxSessionLen-3] + "..."
-			}
+			sessionInfo = runewidth.Truncate(sessionInfo, maxSessionLen, "...")
 		}
 		helpText = progressStatus + sessionInfo
 	} else if m.syncing {

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-runewidth"
 	coresession "github.com/neilberkman/ccrider/internal/core/session"
 )
 
@@ -207,8 +208,8 @@ func (m Model) viewSearch() string {
 
 			// Truncate project path too
 			project := result.Project
-			if len(project) > m.width-4 {
-				project = "..." + project[len(project)-(m.width-7):]
+			if width := runewidth.StringWidth(project); width > m.width-4 {
+				project = runewidth.TruncateLeft(project, width-(m.width-7), "...")
 			}
 			fmt.Fprintf(&b, "  %s\n", searchMetaStyle.Render(project))
 

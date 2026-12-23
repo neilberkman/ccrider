@@ -6,8 +6,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/neilberkman/ccrider/internal/core/db"
+	"github.com/neilberkman/ccrider/pkg/sessionevents"
 )
 
 const (
@@ -289,7 +292,7 @@ func formatMessages(messages []Message) string {
 		}
 		content := msg.Content
 		if len(content) > MaxContentLen {
-			content = content[:MaxContentLen] + "..."
+			content = sessionevents.TruncateUTF8(content, MaxContentLen) + "..."
 		}
 		sb.WriteString(role)
 		sb.WriteString(": ")
@@ -318,7 +321,7 @@ func parseSummaryResponse(response string) (oneLine, full string) {
 		lines := strings.SplitN(response, "\n", 2)
 		oneLine = strings.TrimSpace(lines[0])
 		if len(oneLine) > 100 {
-			oneLine = oneLine[:97] + "..."
+			oneLine = sessionevents.TruncateUTF8(oneLine, 97) + "..."
 		}
 	}
 
@@ -355,8 +358,8 @@ func cleanSummary(s string) string {
 		if strings.HasPrefix(strings.ToLower(s), strings.ToLower(prefix)) {
 			s = strings.TrimSpace(s[len(prefix):])
 			// Capitalize first letter
-			if len(s) > 0 {
-				s = strings.ToUpper(s[:1]) + s[1:]
+			if r, size := utf8.DecodeRuneInString(s); size > 0 {
+				s = string(unicode.ToUpper(r)) + s[size:]
 			}
 		}
 	}
