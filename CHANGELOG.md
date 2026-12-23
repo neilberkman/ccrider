@@ -1,10 +1,20 @@
 # Changelog
 
-## [1.24.0] - 2026-12-23
+## [1.24.1] - 2026-12-23
+
+1.24.0 was tagged but never published: its release build could not get a macOS runner. Its changes are in this release.
 
 ### Added
 
 - **Rovo CLI sessions** ([#72](https://github.com/neilberkman/ccrider/pull/72)) — set `rovo_enabled = true` in `~/.config/ccrider/config.toml` to import Atlassian Rovo CLI conversations from `~/.rovo/sessions/`. They show up in the TUI, `ccrider list`, search and the MCP server under the provider `rovo`, and resume with `rovo run --restore <uuid>` in the recorded workspace. Only the prompts you typed and the agent's text replies are stored: tool calls and output, reasoning, system messages and context Rovo adds to a prompt are left out. A conversation that changes replaces its stored copy. The MCP server reads the setting on every background sync, so it needs no restart. Import is off by default. Thanks to @sraizada42
+
+### Fixed
+
+- **Searching some non-English text no longer crashes ccrider** ([#74](https://github.com/neilberkman/ccrider/pull/74)) — searching `STRAẞE` when a result or message contained `straße`, or `İ` against `i`, crashed TUI search and in-session search, because lower-casing changes how many bytes those characters take. A search view narrower than seven columns crashed on a long folder path. Matches are now found by character, and every place that shortens text (search results, the sync status line, the recovery prompt, summaries and `ccrider summarize --verbose`) cuts on whole characters, so long non-ASCII text no longer ends in a broken character. Thanks to @kolinabir
+
+### Changed
+
+- **Releases are built on Linux** ([#75](https://github.com/neilberkman/ccrider/pull/75)) — the release workflow ran on macOS runners, which GitHub could not provide for 1.24.0. ccrider is pure Go, so every platform's binaries, the macOS universal binary in the `.mcpb` bundle, the Linux packages and the Homebrew cask now come from a Linux runner
 
 ## [1.23.1] - 2026-12-19
 
