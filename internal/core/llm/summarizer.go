@@ -180,19 +180,15 @@ func (s *HierarchicalSummarizer) generate(ctx context.Context, prompt string) (s
 // into a separate field.
 var thinkBlockRe = regexp.MustCompile(`(?is)<(think|thinking|reasoning)>.*?</(think|thinking|reasoning)>`)
 
+// unopenedThinkRe matches everything up to the last closing reasoning tag.
+var unopenedThinkRe = regexp.MustCompile(`(?is)^.*</(think|thinking|reasoning)>`)
+
 // stripReasoning removes inline reasoning blocks. Some chat templates open
 // the block in the prompt, so the response holds only the closing tag; in
 // that case everything up to the last closing tag is reasoning.
 func stripReasoning(response string) string {
 	out := thinkBlockRe.ReplaceAllString(response, "")
-	lower := strings.ToLower(out)
-	for _, tag := range []string{"</think>", "</thinking>", "</reasoning>"} {
-		if i := strings.LastIndex(lower, tag); i >= 0 {
-			out = out[i+len(tag):]
-			lower = lower[i+len(tag):]
-		}
-	}
-	return strings.TrimSpace(out)
+	return strings.TrimSpace(unopenedThinkRe.ReplaceAllString(out, ""))
 }
 
 // summarizeChunk summarizes a single chunk of messages
