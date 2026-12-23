@@ -14,6 +14,7 @@ import (
 	"github.com/neilberkman/ccrider/internal/core/db"
 	"github.com/neilberkman/ccrider/internal/core/session"
 	"github.com/neilberkman/ccrider/internal/interface/tui"
+	"github.com/neilberkman/ccrider/pkg/sessionevents"
 	"github.com/spf13/cobra"
 )
 
@@ -445,7 +446,7 @@ func buildRecoveryPrompt(ctx *db.RecoveryContext) string {
 			}
 			content := msg.Content
 			if len(content) > 500 {
-				content = content[:500] + "..."
+				content = sessionevents.TruncateUTF8(content, 500) + "..."
 			}
 			fmt.Fprintf(&sb, "**%s**: %s\n\n", prefix, content)
 		}
@@ -461,7 +462,7 @@ func buildRecoveryPrompt(ctx *db.RecoveryContext) string {
 			}
 			content := msg.Content
 			if len(content) > 500 {
-				content = content[:500] + "..."
+				content = sessionevents.TruncateUTF8(content, 500) + "..."
 			}
 			fmt.Fprintf(&sb, "**%s**: %s\n\n", prefix, content)
 		}

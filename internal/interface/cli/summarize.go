@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mattn/go-runewidth"
 	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/internal/core/db"
 	"github.com/neilberkman/ccrider/internal/core/llm"
@@ -200,7 +201,7 @@ func runSummarize(cmd *cobra.Command, args []string) error {
 			if summarizeVerbose {
 				fmt.Printf("[%d/%d] %s: %s (issues:%d files:%d chunks:%d)\n",
 					i+1, len(sessions), truncateID(s.sessionID),
-					truncate(summary.OneLine, 50),
+					runewidth.Truncate(summary.OneLine, 50, "..."),
 					len(issues), len(files), len(summary.ChunkSummaries))
 			} else {
 				fmt.Printf(".")
@@ -303,13 +304,6 @@ func getSessionMessages(database *db.DB, sessionID string) ([]llm.Message, error
 	}
 
 	return messages, nil
-}
-
-func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen-3] + "..."
 }
 
 func truncateID(id string) string {
