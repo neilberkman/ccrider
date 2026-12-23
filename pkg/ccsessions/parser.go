@@ -18,6 +18,9 @@ type ParsedSession struct {
 	// ImportID is the stable database key for providers whose files do not
 	// have a unique filename per session. Empty preserves filename-based keys.
 	ImportID string
+	// Snapshot marks a complete, rewritable enumerated transcript. A changed
+	// snapshot replaces previous messages, including any no longer present.
+	Snapshot bool
 	// ResumeVia is the provider session id to resume in place of this one when
 	// the provider CLI refuses to resume it directly. Empty means resume the
 	// session itself.

@@ -67,7 +67,7 @@ func (i *Importer) ImportSession(session *ccsessions.ParsedSession, skipStored b
 }
 
 // importSession writes one parsed session. replaceMessages atomically replaces
-// the stored transcript for authoritative remote snapshots, removing messages
+// the stored transcript for authoritative snapshots, removing messages
 // that disappeared upstream and their FTS entries.
 func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored bool, fileInode, fileDevice uint64, fileHash string, provider string, replaceMessages bool) error {
 	hash := fileHash
@@ -183,9 +183,8 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 		return fmt.Errorf("failed to get session ID: %w", err)
 	}
 	if replaceMessages {
-		// Remote revisions are authoritative transcript snapshots. Invalidate all
-		// transcript-derived data in the same transaction so a failed replacement
-		// restores both the old messages and their caches.
+		// Invalidate transcript-derived data in the same transaction so a
+		// failed replacement restores both the old messages and their caches.
 		for _, table := range []string{"messages", "session_summaries", "summary_chunks", "session_issues", "session_files"} {
 			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE session_id = ?`, sessionDBID); err != nil {
 				return fmt.Errorf("failed to invalidate %s for replaced session: %w", table, err)
@@ -209,7 +208,7 @@ func (i *Importer) importSession(session *ccsessions.ParsedSession, skipStored b
 	// their uuids (incremental syncs skip those rather than move them).
 	// Counting only one side could drop the count below one recorded earlier,
 	// and summaries compare against it to decide whether a session has grown.
-	// A replaced remote transcript has exactly its parsed rows, so its count
+	// A replaced transcript has exactly its parsed rows, so its count
 	// can still fall when messages disappear upstream.
 	_, err = tx.Exec(`
 		UPDATE sessions SET message_count = MAX(?, (SELECT COUNT(*) FROM messages WHERE session_id = ?))
@@ -722,10 +721,9 @@ func (i *Importer) importEnumerated(ctx context.Context, sessions []*ccsessions.
 			continue
 		}
 
-		// Upsert every message: they carry stable, content-addressed UUIDs, so
-		// ON CONFLICT(uuid) dedups already-imported messages and refreshes text
-		// edited in place, while still inserting real new ones.
-		if err := i.ImportSession(session, false, 0, 0, hash, provider); err != nil {
+		// Most providers upsert by stable UUID. A complete snapshot may
+		// also lose messages, so replace its transcript atomically.
+		if err := i.importSession(session, false, 0, 0, hash, provider, session.Snapshot); err != nil {
 			result.addFailure(sessionID, err)
 			if progress != nil {
 				progress.Skip()
@@ -893,7 +891,14 @@ func sessionImportID(session *ccsessions.ParsedSession) string {
 func enumeratedSessionHash(sessionID string, session *ccsessions.ParsedSession) string {
 	h := blake3.New()
 	_, _ = fmt.Fprintf(h, "%s|%d", sessionID, len(session.Messages))
+	// A snapshot's metadata can change independently of its conversation.
+	if session.Snapshot {
+		_, _ = fmt.Fprintf(h, "|%d:%s|%d:%s", len(session.ProjectPath), session.ProjectPath, len(session.Summary), session.Summary)
+	}
 	for _, m := range session.Messages {
+		if session.Snapshot {
+			_, _ = fmt.Fprintf(h, "|%s:%s", m.Type, m.Timestamp.UTC().Format(time.RFC3339Nano))
+		}
 		// Length-frame each field so message/text boundaries are unambiguous.
 		_, _ = fmt.Fprintf(h, "|%s:%d:", m.UUID, len(m.TextContent))
 		_, _ = io.WriteString(h, m.TextContent)

@@ -15,6 +15,7 @@ const (
 	ProviderOpenCode    = "opencode"
 	ProviderPi          = "pi"
 	ProviderAntigravity = "antigravity"
+	ProviderRovo        = "rovo"
 	ProviderAmp         = "amp"
 
 	// The Antigravity IDE and desktop app keep their own conversation stores,
@@ -208,6 +209,20 @@ var providers = []providerInfo{
 		SourceHint:        "~/.gemini/antigravity/brain/",
 		ConfigFlags:       func(*config.Config) []string { return nil },
 		ResumeUnavailable: "The Antigravity desktop app has no terminal resume command; reopen this conversation in the app",
+	},
+	{
+		Name:        ProviderRovo,
+		Binary:      "rovo",
+		Product:     "Rovo CLI",
+		SourceHint:  "~/.rovo/sessions/ (opt-in)",
+		ConfigFlags: func(*config.Config) []string { return nil },
+		BuildSpec: func(sessionID string, fork bool, flags []string) ResumeSpec {
+			return ResumeSpec{
+				Binary:        "rovo",
+				Prefix:        fmt.Sprintf("rovo run --restore %s", ShellQuote(stripToTrailingUUID(sessionID))),
+				AcceptsPrompt: false,
+			}
+		},
 	},
 	{
 		Name:        ProviderAmp,

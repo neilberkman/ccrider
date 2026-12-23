@@ -55,6 +55,7 @@ func TestSaveRoundTripsPerProviderFlags(t *testing.T) {
 
 	in := &Config{
 		AmpEnabled:    true,
+		RovoEnabled:   true,
 		ClaudeFlags:   []string{"--claude-only"},
 		CodexFlags:    []string{"--codex-only"},
 		CopilotFlags:  []string{"--copilot-only"},
@@ -84,16 +85,22 @@ func TestSaveRoundTripsPerProviderFlags(t *testing.T) {
 	if !reflect.DeepEqual(out.PiFlags, in.PiFlags) {
 		t.Errorf("PiFlags = %v, want %v", out.PiFlags, in.PiFlags)
 	}
+	if !out.RovoEnabled {
+		t.Error("RovoEnabled = false, want true")
+	}
 	if !out.AmpEnabled {
 		t.Error("AmpEnabled = false, want true")
 	}
 }
 
-func TestLoadAmpEnabledDefaultsFalse(t *testing.T) {
+func TestLoadOptionalProvidersDefaultOff(t *testing.T) {
 	writeConfigToml(t, "")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.RovoEnabled {
+		t.Error("RovoEnabled = true by default")
 	}
 	if cfg.AmpEnabled {
 		t.Error("AmpEnabled = true by default")

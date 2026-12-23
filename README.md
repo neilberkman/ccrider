@@ -5,7 +5,7 @@
 [![Homebrew](https://img.shields.io/badge/homebrew-neilberkman%2Ftap-orange)](https://github.com/neilberkman/homebrew-tap)
 [![Show HN](https://img.shields.io/badge/Show%20HN-black?logo=ycombinator)](https://news.ycombinator.com/item?id=46512501)
 
-Search, browse, and resume your Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi, Antigravity, and Amp sessions, plus MCP server to remember past context.
+Search, browse, and resume your Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi, Antigravity, Rovo CLI, and Amp sessions, plus MCP server to remember past context.
 
 When your coding agent forgets, tell it: _[see what you have done](#the-king)_.
 
@@ -13,10 +13,10 @@ When your coding agent forgets, tell it: _[see what you have done](#the-king)_.
 
 You've got months of coding agent sessions sitting in `~/.claude/projects/`, `~/.codex/sessions/`, `~/.copilot/`, `~/.local/share/opencode/`, `~/.pi/agent/sessions/`, `~/.gemini/antigravity*/brain/`, and your Amp account. Finding that conversation where you fixed the authentication bug? Good luck grepping through nested JSON files and separate tools.
 
-ccrider indexes Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi, Antigravity (CLI, IDE, and desktop app), and Amp sessions into a single searchable database, with a TUI browser, CLI search, and an MCP server so your agent can search past sessions too.
+ccrider indexes Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi, Antigravity (CLI, IDE, and desktop app), Rovo CLI, and Amp sessions into a single searchable database, with a TUI browser, CLI search, and an MCP server so your agent can search past sessions too.
 
 ```bash
-# Import sessions from every detected local provider (and Amp when explicitly enabled)
+# Import sessions from every detected local provider (Rovo CLI and Amp require opt-in)
 ccrider sync
 
 # Launch the TUI - browse, search, resume
@@ -99,6 +99,8 @@ ccrider sync --force # Re-import everything
 
 Automatically discovers Claude Code (`~/.claude/projects/`), Codex CLI (`~/.codex/sessions/`), GitHub Copilot CLI (`~/.copilot/session-state/`), OpenCode (`~/.local/share/opencode/opencode*.db`), Pi (`~/.pi/agent/sessions/`), Antigravity CLI (`~/.gemini/antigravity-cli/brain/`), Antigravity IDE (`~/.gemini/antigravity-ide/brain/`), and the Antigravity desktop app (`~/.gemini/antigravity/brain/`) sessions. Claude Code, Codex and Pi sessions are also read from the directories their settings point to: `CLAUDE_CONFIG_DIR` and `~/.claude-<name>`, `CODEX_HOME`, and Pi's `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` and `sessionDir` setting (see [Configuration](docs/CONFIGURATION.md#session-directories)). Antigravity imports each canonical `transcript.jsonl`, excluding its diagnostic transcript. To import Amp, set `amp_enabled = true` in `~/.config/ccrider/config.toml` and install/authenticate the `amp` CLI. ccrider then lists archived and active threads and exports only new or changed threads.
 
+To opt into local [Rovo CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) imports, set `rovo_enabled = true` in `~/.config/ccrider/config.toml`. Run `ccrider sync`, then `ccrider list --provider rovo`. This makes filtered conversation text available in the local database and through MCP. See [Configuration](docs/CONFIGURATION.md#session-directories) for what gets stored. Resume runs `rovo run --restore <uuid>` in the recorded workspace. It requires the session to be available to the standalone CLI.
+
 Amp threads are cloud-backed. The integration is disabled by default because enabling it downloads searchable text into ccrider's local SQLite database. MCP requests never contact Amp; they search cached Amp data from an earlier CLI/TUI sync.
 
 ---
@@ -171,7 +173,7 @@ Use command `ccrider` with args `["serve-mcp"]`.
 - **wait_for_session** - Wait for another session to finish a turn, write a message or phrase, or send a signal
 - **send_session_signal** - Post a signal to a channel, waking sessions that wait on it
 
-`search_sessions`, `list_recent_sessions`, and `list_session_anchors` support a `provider` parameter to filter by `claude`, `codex`, `copilot`, `opencode`, `pi`, `antigravity`, `antigravity-ide`, `antigravity-desktop`, or `amp`. Search and retrieval tools read your local session database; anchor generation saves a bookmark there. Local providers are read from disk; Amp threads are fetched from your authenticated Amp account during sync and then stored locally.
+`search_sessions`, `list_recent_sessions`, and `list_session_anchors` support a `provider` parameter to filter by `claude`, `codex`, `copilot`, `opencode`, `pi`, `antigravity`, `antigravity-ide`, `antigravity-desktop`, `rovo`, or `amp`. Search and retrieval tools read your local session database; anchor generation saves a bookmark there. Local providers are read from disk; Amp threads are fetched from your authenticated Amp account during sync and then stored locally.
 
 ### Saving and finding session anchors
 
@@ -287,7 +289,7 @@ Other coding agent session tools are broken:
 ccrider fixes this with:
 
 - 100% schema coverage - parses all message types correctly
-- Multi-provider - Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi, Antigravity, and Amp in one database
+- Multi-provider - Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi, Antigravity, Rovo CLI, and Amp in one database
 - SQLite FTS5 search - fast, powerful full-text search
 - Single binary - no npm, no pip, no dependencies
 - Native resume - one keystroke to resume sessions
@@ -319,6 +321,7 @@ pkg/
   opencodesessions/   # OpenCode session parser (public API)
   pisessions/         # Pi session parser (public API)
   antigravitysessions/ # Antigravity session parser (public API)
+  rovosessions/       # Rovo CLI session parser (public API)
   ampsessions/        # Pure Amp export parser (public API)
 ```
 

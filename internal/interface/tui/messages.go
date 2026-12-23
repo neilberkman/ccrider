@@ -9,7 +9,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/internal/core/db"
 	"github.com/neilberkman/ccrider/internal/core/importer"
 	"github.com/neilberkman/ccrider/internal/core/liveness"
@@ -312,8 +311,7 @@ func startSyncWithProgress(manager *syncManager, database *db.DB) tea.Cmd {
 	var warnings []string
 	if !manager.start(func(parent context.Context) {
 		imp := importer.New(database)
-		cfg, _ := config.Load()
-		sources := importer.DefaultSources(cfg.AmpEnabled)
+		sources := importer.DefaultSources(true)
 
 		started := time.Now()
 		err := importer.SyncSources(parent, sources, importer.DefaultRemoteSyncTimeout, func(sourceCtx context.Context, src importer.Source) error {

@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/pkg/antigravitysessions"
 	"github.com/neilberkman/ccrider/pkg/ccsessions"
 	"github.com/neilberkman/ccrider/pkg/codexsessions"
 	"github.com/neilberkman/ccrider/pkg/copilotsessions"
 	"github.com/neilberkman/ccrider/pkg/opencodesessions"
 	"github.com/neilberkman/ccrider/pkg/pisessions"
+	"github.com/neilberkman/ccrider/pkg/rovosessions"
 )
 
 // DefaultRemoteSyncTimeout is the standard total budget for one remote source.
@@ -99,10 +101,11 @@ type Source struct {
 }
 
 // DefaultSources returns the standard import sources. Local optional providers
-// are included when their data exists; Amp also requires explicit opt-in and
-// its CLI on PATH.
-func DefaultSources(ampEnabled bool) []Source {
-	if _, err := os.UserHomeDir(); err != nil {
+// are included when their data exists. Rovo and Amp require explicit opt-in.
+// Background sync excludes remote sources even when enabled in config.toml.
+func DefaultSources(allowRemote bool) []Source {
+	home, err := os.UserHomeDir()
+	if err != nil {
 		return []Source{}
 	}
 
@@ -193,7 +196,26 @@ func DefaultSources(ampEnabled bool) []Source {
 		}
 	}
 
-	if ampEnabled {
+	// Read the current opt-ins on each pass, including in long-running MCP servers.
+	cfg, err := config.Load()
+	if err != nil {
+		return sources
+	}
+	if cfg.RovoEnabled {
+		dir := filepath.Join(home, ".rovo", "sessions")
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+			sources = append(sources, Source{
+				Path:     dir,
+				Provider: rovosessions.Provider,
+				Optional: true,
+				EnumerateFn: func() ([]*ccsessions.ParsedSession, error) {
+					return rovosessions.ParseAll(dir)
+				},
+			})
+		}
+	}
+
+	if allowRemote && cfg.AmpEnabled {
 		if _, err := exec.LookPath("amp"); err != nil {
 			return sources
 		}

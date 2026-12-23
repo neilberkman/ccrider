@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/internal/core/db"
 	"github.com/neilberkman/ccrider/internal/core/importer"
 	"github.com/neilberkman/ccrider/internal/core/session"
@@ -106,11 +105,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 			SkipSubagents: true,
 		}}
 	} else {
-		cfg, err := config.Load()
-		if err != nil {
-			return fmt.Errorf("failed to load config: %w", err)
-		}
-		sources = importer.DefaultSources(cfg.AmpEnabled)
+		sources = importer.DefaultSources(true)
 	}
 
 	started := time.Now()
