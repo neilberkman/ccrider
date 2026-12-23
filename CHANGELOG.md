@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.24.0] - 2026-12-23
+
+### Added
+
+- **Rovo CLI sessions** ([#72](https://github.com/neilberkman/ccrider/pull/72)) — set `rovo_enabled = true` in `~/.config/ccrider/config.toml` to import Atlassian Rovo CLI conversations from `~/.rovo/sessions/`. They show up in the TUI, `ccrider list`, search and the MCP server under the provider `rovo`, and resume with `rovo run --restore <uuid>` in the recorded workspace. Only the prompts you typed and the agent's text replies are stored: tool calls and output, reasoning, system messages and context Rovo adds to a prompt are left out. A conversation that changes replaces its stored copy. The MCP server reads the setting on every background sync, so it needs no restart. Import is off by default. Thanks to @sraizada42
+
 ## [1.23.1] - 2026-12-19
 
 ### Changed
