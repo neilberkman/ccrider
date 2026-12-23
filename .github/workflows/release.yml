@@ -17,7 +17,7 @@ permissions:
 jobs:
   test:
     if: github.event_name == 'push'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -55,7 +55,7 @@ jobs:
   release:
     if: github.event_name == 'push'
     needs: test
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -90,6 +90,8 @@ jobs:
         env:
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
         run: |
+          # The Ubuntu image ships Homebrew without putting it on PATH.
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           TAP_DIR="$RUNNER_TEMP/homebrew-tap"
           git clone "https://x-access-token:${HOMEBREW_TAP_GITHUB_TOKEN}@github.com/neilberkman/homebrew-tap.git" "$TAP_DIR"
           cp dist/homebrew/Casks/ccrider.rb "$TAP_DIR/Casks/ccrider.rb"
