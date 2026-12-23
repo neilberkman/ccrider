@@ -403,22 +403,18 @@ func highlightLineWithOccurrence(text, query string, isCurrent bool, currentOccu
 	lowerQuery := strings.ToLower(query)
 
 	var result strings.Builder
-	lastIdx := 0
 	matchCount := 0
 
 	for {
-		idx := strings.Index(lower[lastIdx:], lowerQuery)
-		if idx == -1 {
+		before, match, after, lowerAfter, found := cutFold(text, lower, lowerQuery)
+		if !found {
 			// No more matches, append the rest
-			result.WriteString(text[lastIdx:])
+			result.WriteString(text)
 			break
 		}
 
-		// Adjust idx to be relative to original text
-		idx += lastIdx
-
 		// Append text before match
-		result.WriteString(text[lastIdx:idx])
+		result.WriteString(before)
 
 		// Choose style: if this is the current line AND this is the current occurrence, use green
 		var style lipgloss.Style
@@ -429,11 +425,10 @@ func highlightLineWithOccurrence(text, query string, isCurrent bool, currentOccu
 		}
 
 		// Append highlighted match
-		match := text[idx : idx+len(query)]
 		result.WriteString(style.Render(match))
 
 		// Move past this match
-		lastIdx = idx + len(query)
+		text, lower = after, lowerAfter
 		matchCount++
 	}
 

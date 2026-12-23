@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	coresession "github.com/neilberkman/ccrider/internal/core/session"
@@ -256,19 +257,33 @@ func highlightQuery(text, query string) string {
 		return text
 	}
 
-	// Simple case-insensitive highlighting
-	lower := strings.ToLower(text)
-	lowerQuery := strings.ToLower(query)
-
-	idx := strings.Index(lower, lowerQuery)
-	if idx == -1 {
+	before, match, after, _, found := cutFold(text, strings.ToLower(text), strings.ToLower(query))
+	if !found {
 		return text
 	}
 
-	// Highlight the match
-	before := text[:idx]
-	match := text[idx : idx+len(query)]
-	after := text[idx+len(query):]
-
 	return before + searchMatchStyle.Render(match) + after
+}
+
+// cutFold is strings.Cut ignoring case. lower is strings.ToLower(text): it has
+// as many characters as text but not always as many bytes, so count characters.
+func cutFold(text, lower, lowerQuery string) (before, match, after, lowerAfter string, found bool) {
+	lowerBefore, lowerAfter, found := strings.Cut(lower, lowerQuery)
+	if !found {
+		return text, "", "", "", false
+	}
+	start := runeOffset(text, utf8.RuneCountInString(lowerBefore))
+	end := start + runeOffset(text[start:], utf8.RuneCountInString(lowerQuery))
+	return text[:start], text[start:end], text[end:], lowerAfter, true
+}
+
+// runeOffset returns the byte offset of the n-th character of s, or len(s).
+func runeOffset(s string, n int) int {
+	for i := range s {
+		if n == 0 {
+			return i
+		}
+		n--
+	}
+	return len(s)
 }
