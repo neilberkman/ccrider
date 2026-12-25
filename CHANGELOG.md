@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.26.0] - 2026-12-25
+
+### Added
+
+- **Ctrl+r lists TUI search results newest first** ([#84](https://github.com/neilberkman/ccrider/pull/84)) — and pressing it again goes back to best match first. Newest first is the `sort:recent` order: sessions with a message holding every word, newest first. The search runs again at once, and a `sort:` in the query still decides. The status line says when results are newest first, and the shortcut line names the other order
+
+### Fixed
+
+- **A `sort:` still being typed shows a hint** ([#84](https://github.com/neilberkman/ccrider/pull/84)) — when typing paused on `sort:r`, TUI search stopped on an error. It now shows `sort: needs recent (or relevance)`, as `role:` does
+
 ## [1.25.0] - 2026-12-24
 
 ### Changed
