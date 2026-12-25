@@ -98,12 +98,13 @@ func performSearch(ctx context.Context, database *db.DB, query string, showHeadl
 		results := []searchResult{}
 		for _, coreSession := range coreResults {
 			result := searchResult{
-				SessionID: coreSession.SessionID,
-				Provider:  coreSession.Provider,
-				Summary:   coreSession.SessionSummary,
-				Project:   coreSession.ProjectPath,
-				UpdatedAt: coreSession.UpdatedAt,
-				Matches:   []matchInfo{},
+				SessionID:  coreSession.SessionID,
+				Provider:   coreSession.Provider,
+				Summary:    coreSession.SessionSummary,
+				Project:    coreSession.ProjectPath,
+				UpdatedAt:  coreSession.UpdatedAt,
+				Matches:    []matchInfo{},
+				MatchCount: len(coreSession.Matches),
 			}
 
 			// Limit to 3 matches per session for display (interface concern)

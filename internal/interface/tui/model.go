@@ -141,7 +141,10 @@ type searchResult struct {
 	Summary   string
 	Project   string
 	UpdatedAt string
-	Matches   []matchInfo
+	Matches   []matchInfo // the first few, shown under the session
+	// MatchCount is how many of the session's messages matched, Matches
+	// included.
+	MatchCount int
 }
 
 type matchInfo struct {

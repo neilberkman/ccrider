@@ -26,6 +26,8 @@ func init() {
 //   - project:<path>           - filter by project path substring
 //   - role:<role>              - only the user's prompts (role:user, role:me) or
 //     the agent's replies (role:assistant, role:agent)
+//   - sort:<order>             - sort:recent for newest first, with every word
+//     in one message; the default ranks by relevance
 //   - after:<date>             - sessions updated after date
 //   - before:<date>            - sessions updated before date
 //   - date:<date>              - alias for after:<date>
@@ -54,6 +56,10 @@ func ParseQuery(query string) SearchFilters {
 		switch {
 		case strings.HasPrefix(token, "project:"):
 			filters.ProjectPath = strings.TrimPrefix(token, "project:")
+
+		case strings.HasPrefix(token, "sort:"):
+			// Validated by SearchWithFilters, like role.
+			filters.Sort = strings.TrimPrefix(token, "sort:")
 
 		case strings.HasPrefix(token, "role:"):
 			// Validated by SearchWithFilters, which reports an unknown role

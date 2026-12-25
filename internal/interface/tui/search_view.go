@@ -198,8 +198,9 @@ func (m Model) viewSearch() string {
 			// sessions without matching text, so it shows no match count.
 			updatedTime := formatTime(result.UpdatedAt)
 			if len(result.Matches) > 0 {
-				matchCount := fmt.Sprintf("(%d %s)", len(result.Matches),
-					map[bool]string{true: "match", false: "matches"}[len(result.Matches) == 1])
+				count := max(result.MatchCount, len(result.Matches))
+				matchCount := fmt.Sprintf("(%d %s)", count,
+					map[bool]string{true: "match", false: "matches"}[count == 1])
 				fmt.Fprintf(&b, "%s%s %s | %s\n", prefix, summary,
 					searchMetaStyle.Render(matchCount), searchMetaStyle.Render(updatedTime))
 			} else {
@@ -248,7 +249,7 @@ func (m Model) viewSearch() string {
 		b.WriteString("Type to search (min 2 chars) | esc: back to list | ?: help")
 	}
 	b.WriteString("\n")
-	b.WriteString(searchMetaStyle.Render("Filters: role:me | role:agent | project:path | after:3h | after:yesterday | before:2024-11-01"))
+	b.WriteString(searchMetaStyle.Render("Filters: role:me | role:agent | project:path | after:3h | after:yesterday | before:2024-11-01 | sort:recent"))
 
 	return b.String()
 }

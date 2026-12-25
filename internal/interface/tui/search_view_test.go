@@ -252,6 +252,26 @@ func TestFilterOnlyResultsShowNoMatchCount(t *testing.T) {
 	}
 }
 
+// A row counts every matching message, not only the few shown under it.
+func TestSearchRowCountsEveryMatch(t *testing.T) {
+	database, err := db.New(filepath.Join(t.TempDir(), "count.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	model := NewWithContext(context.Background(), database)
+	defer model.Close()
+	model.mode = searchView
+	model.width, model.height = 120, 40
+	model.showHeadless = true
+	model.searchResults = []searchResult{{SessionID: "many", Summary: "Many matches", UpdatedAt: "2026-11-27T10:00:00Z",
+		Matches: []matchInfo{{Snippet: "one"}, {Snippet: "two"}, {Snippet: "three"}}, MatchCount: 12}}
+	view := model.viewSearch()
+	if !strings.Contains(view, "(12 matches)") {
+		t.Errorf("view = %q, want (12 matches)", view)
+	}
+}
+
 // Search rows name the agent, as the session list does, so runs of the same
 // brief by different agents can be told apart.
 func TestSearchRowsShowProvider(t *testing.T) {

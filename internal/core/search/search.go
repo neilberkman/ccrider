@@ -25,6 +25,9 @@ type SearchResult struct {
 	Sequence       int    // Message sequence number within session
 	Provider       string // claude, codex, etc.
 	ResumeVia      string // Session to resume in place of this one; empty means itself
+	// Rank is the match's bm25 score when sorted by relevance: lower is more
+	// relevant. It is 0 when sorted by recency.
+	Rank float64
 }
 
 // SearchFilters defines filtering criteria for search
@@ -42,6 +45,38 @@ type SearchFilters struct {
 	// NormalizeRole). Empty matches both. A search with no query text lists
 	// sessions, not messages, so Role does not apply to it.
 	Role string
+	// Sort orders the sessions: SortRelevance (the default) or SortRecent
+	// (see NormalizeSort).
+	Sort string
+}
+
+// Orders a search's sessions can be in.
+const (
+	// SortRelevance ranks sessions by how well their messages match. Any of
+	// the query's words can match, so they can be spread over several
+	// messages, and messages with more of them, and rarer ones, rank first.
+	// Recency settles sessions that match about as well as each other.
+	SortRelevance = "relevance"
+	// SortRecent lists the sessions with a message holding every word,
+	// newest first.
+	SortRecent = "recent"
+)
+
+// ErrInvalidSort means a sort is neither SortRelevance, SortRecent nor one of
+// their aliases.
+var ErrInvalidSort = errors.New("unrecognized sort")
+
+// NormalizeSort reads a sort or an alias of one: relevance or best for
+// SortRelevance; recent, newest or date for SortRecent. Empty means
+// SortRelevance.
+func NormalizeSort(order string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(order)) {
+	case "", "relevance", "best":
+		return SortRelevance, nil
+	case "recent", "newest", "date":
+		return SortRecent, nil
+	}
+	return "", fmt.Errorf("%w %q: use relevance or recent", ErrInvalidSort, order)
 }
 
 // Roles a search can be limited to.
@@ -104,7 +139,7 @@ const hitsOrderBy = "hits.timestamp DESC, hits.id DESC"
 // Search performs a full-text search using the natural language FTS table
 // Results are ordered by timestamp (most recent first)
 func Search(database *db.DB, query string) ([]SearchResult, error) {
-	return search(context.Background(), database, query, "messages_fts", 1000, false, "")
+	return search(context.Background(), database, matchQuery{text: query, table: "messages_fts", limit: searchMatchLimit, sort: SortRecent})
 }
 
 // SearchWithFilters performs filtered search and groups results by session
@@ -128,6 +163,9 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 	if filters.Role, err = NormalizeRole(filters.Role); err != nil {
 		return nil, err
 	}
+	if filters.Sort, err = NormalizeSort(filters.Sort); err != nil {
+		return nil, err
+	}
 	query := strings.TrimSpace(filters.Query)
 	hasFilters := filters.AfterDate != "" || filters.BeforeDate != "" || filters.ProjectPath != ""
 
@@ -142,7 +180,20 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 	}
 
 	// Perform core search
-	results, err := search(ctx, database, query, "messages_fts", 1000, filters.HideHeadless, filters.Role)
+	results, err := search(ctx, database, matchQuery{
+		text:           query,
+		table:          "messages_fts",
+		limit:          searchMatchLimit,
+		sort:           filters.Sort,
+		hideHeadless:   filters.HideHeadless,
+		role:           filters.Role,
+		provider:       filters.Provider,
+		project:        filters.ProjectPath,
+		currentSession: filters.CurrentSessionID,
+		excludeCurrent: filters.ExcludeCurrent,
+		after:          filters.AfterDate,
+		before:         filters.BeforeDate,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -152,27 +203,7 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 	var sessionOrder []string
 
 	for _, result := range results {
-		// Filter by current session
-		if filters.CurrentSessionID != "" {
-			if filters.ExcludeCurrent && result.SessionID == filters.CurrentSessionID {
-				continue
-			}
-			if !filters.ExcludeCurrent && result.SessionID != filters.CurrentSessionID {
-				continue
-			}
-		}
-
-		// Filter by provider
-		if filters.Provider != "" && result.Provider != filters.Provider {
-			continue
-		}
-
-		// Filter by project path
-		if filters.ProjectPath != "" && !strings.Contains(result.ProjectPath, filters.ProjectPath) {
-			continue
-		}
-
-		// Filter by date range (parse timestamps for proper comparison)
+		// The query narrows dates by day; this keeps exactly the asked range.
 		if filters.AfterDate != "" {
 			afterTime, _ := time.Parse(time.RFC3339, filters.AfterDate)
 			resultTime := parseDBTimestamp(result.Timestamp)
@@ -211,19 +242,22 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 		session.Matches = append(session.Matches, result)
 	}
 
-	// Calculate relevance scores for each session
-	now := time.Now()
+	now := timeNow()
 	for _, session := range sessionMap {
-		session.Score = calculateRelevanceScore(query, session, now)
+		session.UpdatedAt = newestMatch(session.Matches)
+		if filters.Sort == SortRecent {
+			session.Score = float64(parseDBTimestamp(session.UpdatedAt).Unix())
+		} else {
+			session.Score = relevanceScore(session, now)
+		}
 	}
 
-	// Convert map to slice and sort by relevance score (descending)
 	var sessionResults []SessionSearchResult
 	for _, sessionID := range sessionOrder {
 		sessionResults = append(sessionResults, *sessionMap[sessionID])
 	}
 
-	sort.Slice(sessionResults, func(i, j int) bool {
+	sort.SliceStable(sessionResults, func(i, j int) bool {
 		return sessionResults[i].Score > sessionResults[j].Score
 	})
 
@@ -233,47 +267,107 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 // SearchCode performs a full-text search using the code-optimized FTS table
 // This table uses unicode61 tokenizer without stemming to preserve code identifiers
 func SearchCode(database *db.DB, query string) ([]SearchResult, error) {
-	return search(context.Background(), database, query, "messages_fts_code", 1000, false, "")
+	return search(context.Background(), database, matchQuery{text: query, table: "messages_fts_code", limit: searchMatchLimit, sort: SortRecent})
 }
 
-// search is the internal implementation shared by Search and SearchCode
-// role is RoleUser, RoleAssistant or empty for both.
-func search(ctx context.Context, database *db.DB, query string, ftsTable string, limit int, hideHeadless bool, role string) ([]SearchResult, error) {
-	// Validate query
-	query = strings.TrimSpace(query)
-	if query == "" {
+// SnippetsPerSession is how many of a session's matches, its best or newest
+// first, carry a snippet. The rest carry an empty MessageText and count
+// towards the session's matches.
+const SnippetsPerSession = 3
+
+// searchMatchLimit is the most matching messages a search reads. Results
+// are grouped by session after it, so it bounds the sessions too.
+const searchMatchLimit = 1000
+
+// matchQuery is what search looks for and in which order.
+type matchQuery struct {
+	text           string
+	table          string // messages_fts or messages_fts_code
+	limit          int
+	sort           string // SortRelevance or SortRecent
+	hideHeadless   bool
+	role           string // RoleUser, RoleAssistant or empty for both
+	provider       string
+	project        string // substring of the session's project path
+	currentSession string
+	excludeCurrent bool
+	after, before  string // RFC3339
+}
+
+// search returns the messages matching q, best match first when sorted by
+// relevance and newest first when sorted by recency. Every filter is applied
+// before the limit, so matches in other sessions, projects or dates cannot
+// take the places of the ones wanted.
+func search(ctx context.Context, database *db.DB, q matchQuery) ([]SearchResult, error) {
+	q.text = strings.TrimSpace(q.text)
+	if q.text == "" {
 		return nil, fmt.Errorf("search query cannot be empty")
 	}
+	relevance := q.sort == SortRelevance
 
-	// Escape query for FTS5 - wraps each token in quotes to handle special characters
-	escapedQuery := escapeFTS5Query(query)
+	match := escapeFTS5Query(q.text)
+	if relevance {
+		match = relevanceMatch(q.text)
+	}
 
-	// Headless sessions are excluded before LIMIT so they cannot take the
-	// places of the sessions being searched for.
-	args := []interface{}{escapedQuery}
-	headlessCondition := ""
-	if hideHeadless {
+	args := []interface{}{match}
+	join, conditions := "", ""
+	if q.hideHeadless {
 		headless, headlessArgs := db.HeadlessEntrypoint("entrypoint")
-		headlessCondition = "AND m.session_id NOT IN (SELECT id FROM sessions WHERE " + headless + ")"
+		conditions += " AND m.session_id NOT IN (SELECT id FROM sessions WHERE " + headless + ")"
 		args = append(args, headlessArgs...)
 	}
-	// The role is applied before LIMIT too, so the other side's messages
-	// cannot take the places of the ones wanted.
-	roleCondition := ""
-	switch role {
+	switch q.role {
 	case RoleUser:
-		roleCondition = "AND " + db.UserPromptSQL("m")
+		conditions += " AND " + db.UserPromptSQL("m")
 	case RoleAssistant:
-		roleCondition = "AND m.type = 'assistant'"
+		conditions += " AND m.type = 'assistant'"
+	}
+	if q.provider != "" || q.project != "" || q.currentSession != "" {
+		join = "JOIN sessions fs ON fs.id = m.session_id"
+	}
+	if q.provider != "" {
+		conditions += " AND COALESCE(fs.provider, 'claude') = ?"
+		args = append(args, q.provider)
+	}
+	if q.project != "" {
+		conditions += " AND instr(fs.project_path, ?) > 0"
+		args = append(args, q.project)
+	}
+	if q.currentSession != "" {
+		if q.excludeCurrent {
+			conditions += " AND fs.session_id != ?"
+		} else {
+			conditions += " AND fs.session_id = ?"
+		}
+		args = append(args, q.currentSession)
+	}
+	// Timestamps are stored in more than one text form, all starting with the
+	// date, so the query narrows by day, a day wider than asked to allow for
+	// time zones; SearchWithFilters keeps exactly the asked range.
+	if day := filterDay(q.after, -1); day != "" {
+		conditions += " AND substr(m.timestamp, 1, 10) >= ?"
+		args = append(args, day)
+	}
+	if day := filterDay(q.before, 1); day != "" {
+		conditions += " AND substr(m.timestamp, 1, 10) <= ?"
+		args = append(args, day)
 	}
 	// The snippets' MATCH runs once more, restricted to the kept rows.
-	args = append(args, limit, escapedQuery)
+	args = append(args, q.limit, match)
 
-	// The newest matches are picked first, and snippets and summaries are
-	// computed only for them. snippet() costs far more than finding a match,
-	// so computing it before the sort and LIMIT made a common word take
-	// seconds: 116k matches of "work" took 13 s against 0.5 s this way. Each
-	// session's summary is computed once, not once per matching message.
+	rank, order, hitsOrder := "0.0", defaultOrderBy, hitsOrderBy
+	if relevance {
+		rank, order, hitsOrder = "bm25("+q.table+")", "rank, m.id DESC", "hits.rank, hits.id DESC"
+	}
+
+	// The best (or newest) matches are picked first, and snippets and
+	// summaries are computed only for them. snippet() costs far more than
+	// finding a match, so computing it before the sort and LIMIT made a
+	// common word take seconds: 116k matches of "work" took 13 s against
+	// 0.5 s this way. Only each session's first SnippetsPerSession matches
+	// get a snippet, since no interface shows more, and each session's
+	// summary is computed once, not once per matching message.
 	sql := fmt.Sprintf(`
 		WITH hits AS MATERIALIZED (
 			SELECT
@@ -281,17 +375,25 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 				m.uuid,
 				m.session_id,
 				m.timestamp,
-				m.sequence
+				m.sequence,
+				%[7]s AS rank
 			FROM %[1]s
 			JOIN messages m ON %[1]s.rowid = m.id
-			WHERE %[1]s MATCH ? %[2]s %[6]s
+			%[6]s
+			WHERE %[1]s MATCH ? %[2]s
 			ORDER BY %[3]s
 			LIMIT ?
+		),
+		shown AS MATERIALIZED (
+			SELECT id FROM (
+				SELECT hits.id, ROW_NUMBER() OVER (PARTITION BY hits.session_id ORDER BY %[5]s) AS n
+				FROM hits
+			) WHERE n <= %[8]d
 		),
 		snippets AS MATERIALIZED (
 			SELECT %[1]s.rowid AS id, snippet(%[1]s, -1, '', '', '...', 64) AS snippet
 			FROM %[1]s
-			WHERE %[1]s MATCH ? AND %[1]s.rowid IN (SELECT id FROM hits)
+			WHERE %[1]s MATCH ? AND %[1]s.rowid IN (SELECT id FROM shown)
 		),
 		summaries AS MATERIALIZED (
 			SELECT s.id, %[4]s as summary
@@ -310,13 +412,14 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 			s.message_count,
 			hits.sequence,
 			COALESCE(s.provider, 'claude'),
-			COALESCE(s.resume_via, '')
+			COALESCE(s.resume_via, ''),
+			hits.rank
 		FROM hits
 		JOIN sessions s ON s.id = hits.session_id
 		JOIN summaries ON summaries.id = s.id
 		LEFT JOIN snippets ON snippets.id = hits.id
 		ORDER BY %[5]s
-	`, ftsTable, headlessCondition, defaultOrderBy, db.SummaryExpr, hitsOrderBy, roleCondition)
+	`, q.table, conditions, order, db.SummaryExpr, hitsOrder, join, rank, SnippetsPerSession)
 
 	rows, err := database.QueryContext(ctx, sql, args...)
 	if err != nil {
@@ -339,6 +442,7 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 			&r.Sequence,
 			&r.Provider,
 			&r.ResumeVia,
+			&r.Rank,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -353,37 +457,64 @@ func search(ctx context.Context, database *db.DB, query string, ftsTable string,
 	return results, nil
 }
 
-// calculateRelevanceScore computes a relevance score for a session based on:
-// - Number of matching messages (10 points each)
-// - Whether query appears in summary (50 point boost)
-// - Recency of the session (0-20 point boost, logarithmic decay)
-func calculateRelevanceScore(query string, session *SessionSearchResult, now time.Time) float64 {
+// filterDay is the date part of an RFC3339 filter date moved by days, or ""
+// when there is no date.
+func filterDay(date string, days int) string {
+	t, err := time.Parse(time.RFC3339, date)
+	if err != nil {
+		return ""
+	}
+	return t.UTC().AddDate(0, 0, days).Format("2006-01-02")
+}
+
+// Relevance ranking: a session's best matches decide its score, and recency
+// settles sessions that match about as well as each other.
+var (
+	// matchWeights weigh a session's best, second and third matches. One
+	// strong match counts most and more of them help, but a long session
+	// cannot win on how many weak matches it has.
+	matchWeights = []float64{1, 0.5, 0.25}
+	// recencyHalfLife is the age at which recency counts half as much as for
+	// a session active now; recencyFloor is the share of a match's score an
+	// old session always keeps, so a strong old match still beats a weak new
+	// one.
+	recencyHalfLife = 30 * 24 * time.Hour
+	recencyFloor    = 0.3
+)
+
+// timeNow is when recency is measured from.
+var timeNow = time.Now
+
+// relevanceScore scores a session from its matches' bm25 ranks and its most
+// recent match.
+func relevanceScore(session *SessionSearchResult, now time.Time) float64 {
+	scores := make([]float64, 0, len(session.Matches))
+	for _, m := range session.Matches {
+		scores = append(scores, -m.Rank)
+	}
+	sort.Sort(sort.Reverse(sort.Float64Slice(scores)))
 	score := 0.0
-
-	// Base score: 10 points per matching message
-	score += float64(len(session.Matches)) * 10.0
-
-	// Summary boost: 50 points if query appears in summary
-	queryLower := strings.ToLower(query)
-	summaryLower := strings.ToLower(session.SessionSummary)
-	if strings.Contains(summaryLower, queryLower) {
-		score += 50.0
-	}
-
-	// Recency boost: 0-20 points based on how recent the session is
-	// Uses logarithmic decay: sessions from today get ~20, last week ~10, last month ~5
-	updatedAt, err := time.Parse(time.RFC3339, session.UpdatedAt)
-	if err == nil {
-		ageHours := now.Sub(updatedAt).Hours()
-		if ageHours < 1 {
-			ageHours = 1 // Avoid log(0)
+	for i, w := range matchWeights {
+		if i < len(scores) {
+			score += w * scores[i]
 		}
-		// Log scale: recent sessions get higher boost, old ones get minimal
-		recencyBoost := 20.0 * math.Exp(-ageHours/168.0) // 168 hours = 1 week decay constant
-		score += recencyBoost
 	}
+	age := now.Sub(parseDBTimestamp(session.UpdatedAt))
+	if age < 0 {
+		age = 0
+	}
+	return score * (recencyFloor + (1-recencyFloor)*math.Exp2(-age.Hours()/recencyHalfLife.Hours()))
+}
 
-	return score
+// newestMatch is the timestamp of a session's most recent match.
+func newestMatch(matches []SearchResult) string {
+	newest, newestTime := "", time.Time{}
+	for _, m := range matches {
+		if t := parseDBTimestamp(m.Timestamp); newest == "" || t.After(newestTime) {
+			newest, newestTime = m.Timestamp, t
+		}
+	}
+	return newest
 }
 
 // ErrInvalidDate means a filter date is in no form SearchFilters accepts.
@@ -597,4 +728,78 @@ func parseDBTimestamp(ts string) time.Time {
 	}
 	// Fallback: return zero time
 	return time.Time{}
+}
+
+// fillerWords are English words too common to rank by. bm25 gives them
+// almost no weight, and matching them makes a search read most of the index:
+// in a large history "the" is in four messages of every five. A relevance
+// search leaves them out unless the query has nothing else.
+var fillerWords = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`a about also an and any are as at be been being but by can could
+		did do does for from had has have he her his how i if in into is it its just me my no not of on
+		or our she should so such than that the their them then there these they this to too us was we
+		were what when where which who whom why will with would you your`) {
+		fillerWords[w] = true
+	}
+}
+
+// relevanceMatch is the FTS5 query for a relevance search: each word and
+// quoted phrase, any of which may match. A whole quoted query stays one
+// phrase, and a trailing * keeps a prefix search, as in escapeFTS5Query.
+func relevanceMatch(query string) string {
+	query = strings.TrimSpace(query)
+	if strings.HasPrefix(query, "\"") && strings.HasSuffix(query, "\"") && len(query) > 2 && strings.Count(query, "\"") == 2 {
+		return escapeFTS5Query(query)
+	}
+	var all, kept []string
+	for _, term := range searchTerms(query) {
+		all = append(all, term.fts)
+		if term.phrase || !fillerWords[strings.ToLower(strings.Trim(term.text, ".,;:!?()[]{}'`"))] {
+			kept = append(kept, term.fts)
+		}
+	}
+	if len(kept) == 0 {
+		return strings.Join(all, " ")
+	}
+	return strings.Join(kept, " OR ")
+}
+
+type searchTerm struct {
+	text   string // as written, without quotes or a trailing *
+	fts    string // FTS5 form
+	phrase bool
+}
+
+// searchTerms splits a query into words and "quoted phrases".
+func searchTerms(query string) []searchTerm {
+	var terms []searchTerm
+	for rest := query; ; {
+		rest = strings.TrimLeft(rest, " \t\n")
+		if rest == "" {
+			return terms
+		}
+		if rest[0] == '"' {
+			if end := strings.IndexByte(rest[1:], '"'); end > 0 {
+				text := rest[1 : end+1]
+				terms = append(terms, searchTerm{text: text, fts: "\"" + text + "\"", phrase: true})
+				rest = rest[end+2:]
+				continue
+			}
+		}
+		word := rest
+		if i := strings.IndexAny(rest, " \t\n"); i >= 0 {
+			word, rest = rest[:i], rest[i:]
+		} else {
+			rest = ""
+		}
+		prefix := strings.HasSuffix(word, "*") && len(word) > 1
+		text := strings.TrimSuffix(word, "*")
+		fts := "\"" + strings.ReplaceAll(text, "\"", "\"\"") + "\""
+		if prefix {
+			fts += "*"
+		}
+		terms = append(terms, searchTerm{text: text, fts: fts})
+	}
 }
