@@ -48,6 +48,11 @@ func TestUserPromptSQL(t *testing.T) {
 		{"command-output", "user", "<local-command-stdout>Set model</local-command-stdout>", ``, false},
 		{"shell-output", "user", "<bash-stdout>/tmp</bash-stdout>", ``, false},
 		{"reminder", "user", "<system-reminder>\nhook output", ``, false},
+		{"peer-message", "user", "Another Claude session sent a message:\n<agent-message from=\"a1\">\nDone.\n</agent-message>", ``, false},
+		{"loop-skill", "user", "# /loop — schedule a recurring or self-paced prompt", ``, false},
+		{"loop-typed", "user", "/loop 5m check the deploy", ``, true},
+		{"image-source", "user", "[Image: source: /tmp/a.png]", ``, false},
+		{"image-size", "user", "[Image: original 2880x1800, displayed at 2420x1512.]", ``, false},
 		{"assistant", "assistant", "the parser is fixed", ``, false},
 	}
 	var want []string

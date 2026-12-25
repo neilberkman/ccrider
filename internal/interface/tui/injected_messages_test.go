@@ -20,6 +20,7 @@ func TestConversationTellsInjectedMessagesApart(t *testing.T) {
 			{Type: "user", Content: notification, Timestamp: at, Injected: true},
 			{Type: "user", Content: "<task-notification>\n<summary>Agent \"Review\" finished</summary>\n<result>No defects.</result>\n</task-notification>", Timestamp: at, Injected: true},
 			{Type: "user", Content: "<system-reminder>Be brief.</system-reminder>", Timestamp: at, Injected: true},
+			{Type: "user", Content: "Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/1.sock\" from-name=\"demo-7a\" from-mode=\"bypass\">\nDemo released.\n</cross-session-message>\n\nThis came from another Claude session.", Timestamp: at, Injected: true},
 			{Type: "user", Content: "merge it", Timestamp: at},
 		},
 	}
@@ -44,10 +45,10 @@ func TestConversationTellsInjectedMessagesApart(t *testing.T) {
 		if users != 1 {
 			t.Errorf("width %d: %d messages headed User, want 1:\n%s", width, users, all)
 		}
-		if strings.Contains(all, "task-id") || strings.Contains(all, "<summary>") {
+		if strings.Contains(all, "task-id") || strings.Contains(all, "<summary>") || strings.Contains(all, "This came from") {
 			t.Errorf("width %d: shows the notification's markup:\n%s", width, all)
 		}
-		for _, want := range []string{"completed", "\n  No defects.\n", "\nSystem "} {
+		for _, want := range []string{"completed", "\n  No defects.\n", "\nSystem ", "\nMessage from demo-7a ", "\n  Demo released.\n"} {
 			if !strings.Contains(all, want) {
 				t.Errorf("width %d: lacks %q:\n%s", width, want, all)
 			}

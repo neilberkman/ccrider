@@ -26,3 +26,21 @@ func TestParseTaskNotification(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePeerMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, from, body string
+		ok                     bool
+	}{
+		{"named session", "Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/1.sock\" from-name=\"demo-7a\" from-mode=\"bypass\">\nReleased.\n\nGo ahead.\n</cross-session-message>\n\nThis came from another Claude session.",
+			"demo-7a", "Released.\n\nGo ahead.", true},
+		{"agent without a name", "Another Claude session sent a message:\n<agent-message from=\"a1c4\">\nDone.\n</agent-message>\n\nThat agent works for you.", "", "Done.", true},
+		{"quoted by the user", "why did it say Another Claude session sent a message: <agent-message from=\"a\">x</agent-message>", "", "", false},
+		{"no message", "Another Claude session sent a message: hello", "", "", false},
+	} {
+		from, body, ok := ParsePeerMessage(tc.text)
+		if from != tc.from || body != tc.body || ok != tc.ok {
+			t.Errorf("%s: got (%q, %q, %v), want (%q, %q, %v)", tc.name, from, body, ok, tc.from, tc.body, tc.ok)
+		}
+	}
+}
