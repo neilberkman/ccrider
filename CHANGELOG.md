@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.28.0] - 2026-12-25
+
+### Changed
+
+- **Messages from other sessions show who sent them** ([#86](https://github.com/neilberkman/ccrider/pull/86)) — a message from another Claude session or agent was headed "User". The session view now heads it `Message from` and the session's name, and shows only the message, without the note telling the receiving agent how far to trust it
+- **The `/loop` skill's instructions and image placeholders are headed "System"** ([#86](https://github.com/neilberkman/ccrider/pull/86)) — a `/loop` you type is still yours. Markdown export labels these and messages from other sessions `SYSTEM`, and `role:user` search and first-prompt titles leave them out
+
+### Fixed
+
+- **Sessions holding very long words open without freezing** ([#87](https://github.com/neilberkman/ccrider/pull/87)) — text with no spaces, such as minified JSON, took time that grew with the square of its length to wrap. One session with 6,707 messages froze the TUI for 25 seconds when opened, and now opens in 1
+
 ## [1.27.0] - 2026-12-25
 
 ### Changed
