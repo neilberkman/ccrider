@@ -81,13 +81,32 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 			style = lipgloss.NewStyle().Bold(true)
 			label = msg.Type
 		}
+		if msg.Injected {
+			style = systemStyle
+			label = "System"
+		}
 
 		when := formatTime(msg.Timestamp)
+		content := strings.TrimRight(msg.Content, " \t\r\n")
+		// News from a background task shows its summary, dimmed, in place of a
+		// role, then whatever the task reported.
+		var more []string
+		if summary, body, ok := session.ParseTaskNotification(content); ok && msg.Injected {
+			lines := strings.Split(wrapText(summary, max(width-lipgloss.Width(when)-2, 20)), "\n")
+			style, label, more, content = timestampStyle, lines[0], lines[1:], body
+		}
 		gap := max(width-lipgloss.Width(label)-lipgloss.Width(when), 1)
 		b.WriteString(style.Render(label) + strings.Repeat(" ", gap) + timestampStyle.Render(when) + "\n")
+		for _, line := range more {
+			b.WriteString(style.Render(line) + "\n")
+		}
+		if content == "" {
+			b.WriteString("\n")
+			continue
+		}
 		// Words longer than the line, such as paths and URLs, are broken
 		// too, so no line runs past the width.
-		for _, line := range strings.Split(wrapText(msg.Content, wrapWidth), "\n") {
+		for _, line := range strings.Split(wrapText(content, wrapWidth), "\n") {
 			b.WriteString("  " + line + "\n")
 		}
 		b.WriteString("\n")
