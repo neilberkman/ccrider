@@ -85,31 +85,66 @@ func (d sessionDelegate) Render(w io.Writer, m list.Model, index int, item list.
 
 // renderSessionRow draws a session's two lines at width cells.
 func renderSessionRow(s sessionItem, width int, selected bool, now time.Time) (string, string) {
-	providerWidth := listProviderWidth + 1
-	if width < listNarrowWidth {
-		providerWidth = 0
+	tail := fmt.Sprintf("%d %s", s.MessageCount, map[bool]string{true: "msg", false: "msgs"}[s.MessageCount == 1])
+	if s.MatchesCurrentDir {
+		tail += " · here"
 	}
-	main := max(width-listGutterWidth-providerWidth-1-listAgeWidth, 8)
+	return renderRow(rowFields{
+		title:    sessionTitle(s),
+		provider: s.Provider,
+		age:      compactAge(s.UpdatedAt, now),
+		path:     s.LastCwd,
+		tail:     tail,
+		live:     s.Live,
+	}, width, selected)
+}
+
+// rowFields is what a session row shows: the session list and search results
+// draw the same two lines from them.
+type rowFields struct {
+	title, provider, age, path string
+	tail                       string // after the folder, such as "42 msgs · here"
+	live                       bool
+}
+
+// rowIndent is where a row's text starts, after the gutter and the provider
+// column; lines shown under a row, such as search snippets, line up with it.
+func rowIndent(width int) int {
+	if width < listNarrowWidth {
+		return listGutterWidth
+	}
+	return listGutterWidth + listProviderWidth + 1
+}
+
+// renderRow draws a row's two lines at width cells.
+func renderRow(r rowFields, width int, selected bool) (string, string) {
+	providerWidth := rowIndent(width) - listGutterWidth
+	main := max(width-rowIndent(width)-1-listAgeWidth, 8)
 
 	gutter := "  "
 	if selected {
 		gutter = "> "
 	}
-	title := runewidth.FillRight(runewidth.Truncate(sessionTitle(s), main, "…"), main)
-	age := runewidth.FillLeft(compactAge(s.UpdatedAt, now), listAgeWidth)
+	title := runewidth.FillRight(runewidth.Truncate(r.title, main, "…"), main)
+	age := runewidth.FillLeft(r.age, listAgeWidth)
 
 	var head, tail string
-	if providerWidth == 0 && s.Provider != "" {
-		head = providerLabel(s.Provider) + " · "
+	if providerWidth == 0 && r.provider != "" {
+		head = providerLabel(r.provider)
 	}
-	tail = " · " + fmt.Sprintf("%d %s", s.MessageCount, map[bool]string{true: "msg", false: "msgs"}[s.MessageCount == 1])
-	if s.MatchesCurrentDir {
-		tail += " · here"
+	if r.tail != "" {
+		tail = r.tail
 	}
-	path := shortenPath(s.LastCwd, max(main-runewidth.StringWidth(head)-runewidth.StringWidth(tail), 8))
-	meta := runewidth.FillRight(runewidth.Truncate(head+path+tail, main, "…"), main)
+	budget := main - runewidth.StringWidth(head) - runewidth.StringWidth(tail) - 6
+	var parts []string
+	for _, part := range []string{head, shortenPath(r.path, max(budget, 8)), tail} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	meta := runewidth.FillRight(runewidth.Truncate(strings.Join(parts, " · "), main, "…"), main)
 	live := strings.Repeat(" ", listAgeWidth)
-	if s.Live {
+	if r.live {
 		live = runewidth.FillLeft("LIVE", listAgeWidth)
 	}
 
@@ -120,7 +155,7 @@ func renderSessionRow(s sessionItem, width int, selected bool, now time.Time) (s
 	provider := ""
 	indent := ""
 	if providerWidth > 0 {
-		provider = listProviderStyle.Render(runewidth.FillRight(runewidth.Truncate(providerLabel(s.Provider), listProviderWidth, "…"), listProviderWidth)) + " "
+		provider = listProviderStyle.Render(runewidth.FillRight(runewidth.Truncate(providerLabel(r.provider), listProviderWidth, "…"), listProviderWidth)) + " "
 		indent = strings.Repeat(" ", providerWidth)
 	}
 	first := listSelectedStyle.Render(gutter) + provider + titleStyle.Render(title) + " " + listMetaStyle.Render(age)

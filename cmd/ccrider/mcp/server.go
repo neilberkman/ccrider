@@ -480,8 +480,8 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 			result := toSessionMatch(coreSession, cfg)
 			result.MatchCount = len(coreSession.Matches)
 
-			// Limit to 3 matches per session for display (interface concern)
-			matchLimit := 3
+			// Return the matches that carry snippets (interface concern)
+			matchLimit := search.SnippetsPerSession
 			if len(coreSession.Matches) > matchLimit {
 				coreSession.Matches = coreSession.Matches[:matchLimit]
 			}

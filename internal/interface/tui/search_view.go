@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
+	coresearch "github.com/neilberkman/ccrider/internal/core/search"
 	coresession "github.com/neilberkman/ccrider/internal/core/session"
 )
 
@@ -90,181 +91,186 @@ func (m *Model) cancelSearch() {
 	}
 }
 
+// searchChromeLines is how many lines search keeps around the results: the
+// query, the status line and the blank line under it, and a blank line and
+// the shortcut line below them.
+const searchChromeLines = 5
+
+// searchWidth is the width search lays results out at.
+func (m Model) searchWidth() int {
+	if m.width <= 0 {
+		return 80
+	}
+	return m.width
+}
+
+// searchRowHeight is how many lines a result takes: its two row lines and a
+// line per snippet.
+func searchRowHeight(r searchResult) int { return 2 + len(r.Matches) }
+
+// searchWindowEnd is the end of the results that fit on screen from start,
+// with a blank line between results. At least one result always shows.
+func (m Model) searchWindowEnd(start int) int {
+	budget := max(m.height-searchChromeLines, 3)
+	end, used := start, 0
+	for end < len(m.searchResults) {
+		h := searchRowHeight(m.searchResults[end])
+		if end > start {
+			h++
+		}
+		if end > start && used+h > budget {
+			break
+		}
+		used += h
+		end++
+	}
+	return end
+}
+
 func (m Model) viewSearch() string {
 	var b strings.Builder
+	width := m.searchWidth()
 
-	// Header with search input - ALWAYS at top
 	b.WriteString(searchHeaderStyle.Render("Search: "))
 	b.WriteString(m.searchInput.View())
 	b.WriteString("\n")
-	b.WriteString(strings.Repeat("─", 80))
+
+	start, end := m.searchViewOffset, m.searchViewOffset
+	var status string
+	switch {
+	case m.searchPending:
+		// Results for an earlier query would be misleading while this one runs.
+		status = "Searching…"
+	case m.searchResults == nil:
+		status = "Type to search (minimum 2 characters): words or \"quoted phrases\"\n" +
+			"Filters: role:me · role:agent · project:path · after:3h · after:yesterday · before:2024-11-01 · sort:recent"
+	case len(m.searchResults) == 0:
+		switch {
+		case m.searchNote != "":
+			status = m.searchNote
+		case m.showHeadless:
+			status = "No results found"
+		default:
+			status = "No results found. Headless sessions are hidden: press esc, then 'a' to show them."
+		}
+	default:
+		end = m.searchWindowEnd(start)
+		n := len(m.searchResults)
+		total := max(m.searchTotal, n)
+		status = fmt.Sprintf("Found %d %s", total, map[bool]string{true: "session", false: "sessions"}[total == 1])
+		if total > n {
+			status += fmt.Sprintf(", the best %d listed", n)
+		}
+		if !m.showHeadless {
+			status += " (headless hidden)"
+		}
+		if start > 0 || end < n {
+			status += fmt.Sprintf(" · showing %d–%d", start+1, end)
+		}
+	}
+	for i, line := range strings.Split(status, "\n") {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(searchMetaStyle.Render(runewidth.Truncate(line, width, "…")))
+	}
 	b.WriteString("\n\n")
 
-	// Results
-	if m.searchPending {
-		// Results for an earlier query would be misleading while this one runs.
-		b.WriteString(searchMetaStyle.Render("Searching…"))
-	} else if m.searchResults == nil {
-		b.WriteString(searchMetaStyle.Render("Type to search (minimum 2 characters)"))
-	} else if len(m.searchResults) == 0 {
-		if m.searchNote != "" {
-			b.WriteString(searchMetaStyle.Render(m.searchNote))
-		} else if m.showHeadless {
-			b.WriteString(searchMetaStyle.Render("No results found"))
-		} else {
-			b.WriteString(searchMetaStyle.Render("No results found. Headless sessions are hidden: press esc, then 'a' to show them."))
+	now := time.Now()
+	terms := coresearch.HighlightTerms(coresearch.ParseQuery(m.searchInput.Value()).Query)
+	indent := strings.Repeat(" ", rowIndent(width))
+	for i := start; i < end; i++ {
+		result := m.searchResults[i]
+		title := coresession.DisplaySummary(result.Summary, 500)
+		if title == "" && len(result.Matches) > 0 {
+			title = coresession.DisplayLine(result.Matches[0].Snippet, 200)
 		}
-	} else {
-		hiddenNote := " (headless hidden)"
-		if m.showHeadless {
-			hiddenNote = ""
+		if title == "" {
+			title = "[No summary]"
 		}
-		fmt.Fprintf(&b, searchMetaStyle.Render("Found %d sessions%s:"), len(m.searchResults), hiddenNote)
-		b.WriteString("\n\n")
-
-		// Calculate max results based on screen height
-		// Reserve: 5 for header (Search + divider + blank + "Found N" + blank)
-		//          5 for footer (scroll indicators + blank + help + filters)
-		availableHeight := m.height - 10
-		if availableHeight < 10 {
-			availableHeight = 10 // Fallback if height not set
+		// A filter-only search (a date or project, no words) lists sessions
+		// without matching text, so it shows no match count.
+		tail := ""
+		if len(result.Matches) > 0 {
+			count := max(result.MatchCount, len(result.Matches))
+			tail = fmt.Sprintf("%d %s", count, map[bool]string{true: "match", false: "matches"}[count == 1])
 		}
-
-		// Estimate lines per result based on whether we have matches
-		// With matches: ~7 lines (header + project + 3 matches + spacing)
-		// Without matches (filter-only): ~3 lines (header + project + spacing)
-		hasMatches := len(m.searchResults) > 0 && len(m.searchResults[0].Matches) > 0
-		linesPerResult := 3
-		if hasMatches {
-			linesPerResult = 7
+		first, second := renderRow(rowFields{
+			title:    title,
+			provider: result.Provider,
+			age:      compactAge(result.UpdatedAt, now),
+			path:     result.Project,
+			tail:     tail,
+		}, width, i == m.searchSelectedIdx)
+		b.WriteString(first + "\n" + second + "\n")
+		// Each snippet on one line, cut to fit before highlighting, so the
+		// cut never lands inside a highlight's escape codes.
+		for _, match := range result.Matches {
+			line := runewidth.Truncate(coresession.DisplayLine(match.Snippet, 400), max(width-len(indent), 10), "…")
+			b.WriteString(indent + highlightTerms(line, terms) + "\n")
 		}
-
-		maxVisibleResults := availableHeight / linesPerResult
-		if maxVisibleResults < 2 {
-			maxVisibleResults = 2
-		}
-		// Hard cap - summaries can wrap, so be conservative
-		if maxVisibleResults > 6 {
-			maxVisibleResults = 6
-		}
-
-		// Calculate visible window
-		startIdx := m.searchViewOffset
-		endIdx := startIdx + maxVisibleResults
-		if endIdx > len(m.searchResults) {
-			endIdx = len(m.searchResults)
-		}
-
-		for i := startIdx; i < endIdx; i++ {
-			result := m.searchResults[i]
-			isSelected := i == m.searchSelectedIdx
-
-			// Calculate max summary length to fit on one line
-			// Format: "► summary (N matches) | time ago"
-			// Reserve: 4 for prefix, ~20 for match count, ~15 for time = ~40
-			maxSummaryLen := m.width - 40
-			if result.Provider != "" {
-				maxSummaryLen -= len(result.Provider) + 3 // "[provider] "
-			}
-			if maxSummaryLen < 30 {
-				maxSummaryLen = 30
-			}
-
-			// Session header (one rune of the budget is kept for the ellipsis)
-			summary := coresession.DisplaySummary(result.Summary, maxSummaryLen-1)
-			if summary == "" && len(result.Matches) > 0 {
-				summary = coresession.DisplayLine(result.Matches[0].Snippet, 60)
-			}
-			if summary == "" {
-				summary = "[No summary]"
-			}
-			// Name the agent, as the session list does: runs of the same
-			// brief by different agents otherwise look identical.
-			if result.Provider != "" {
-				summary = "[" + result.Provider + "] " + summary
-			}
-
-			// Add selection indicator
-			prefix := "  "
-			if isSelected {
-				prefix = "► "
-				summary = searchSelectedStyle.Render(summary)
-			} else {
-				summary = searchMatchStyle.Render(summary)
-			}
-
-			// Session header with match count and updated time
-			// A filter-only search (a date or project, no words) lists
-			// sessions without matching text, so it shows no match count.
-			updatedTime := formatTime(result.UpdatedAt)
-			if len(result.Matches) > 0 {
-				count := max(result.MatchCount, len(result.Matches))
-				matchCount := fmt.Sprintf("(%d %s)", count,
-					map[bool]string{true: "match", false: "matches"}[count == 1])
-				fmt.Fprintf(&b, "%s%s %s | %s\n", prefix, summary,
-					searchMetaStyle.Render(matchCount), searchMetaStyle.Render(updatedTime))
-			} else {
-				fmt.Fprintf(&b, "%s%s %s\n", prefix, summary, searchMetaStyle.Render("| "+updatedTime))
-			}
-
-			// Truncate project path too
-			project := result.Project
-			if width := runewidth.StringWidth(project); width > m.width-4 {
-				project = runewidth.TruncateLeft(project, width-(m.width-7), "...")
-			}
-			fmt.Fprintf(&b, "  %s\n", searchMetaStyle.Render(project))
-
-			// Show each match with clear separation
-			query := m.searchInput.Value()
-			for j, match := range result.Matches {
-				// Fit the snippet on one line (100 runes max to match core
-				// extraction) before highlighting, so the cut never lands inside
-				// a highlight's escape codes.
-				snippetLine := highlightQuery(coresession.DisplayLine(match.Snippet, 100), query)
-				fmt.Fprintf(&b, "    %s", snippetLine)
-
-				if j < len(result.Matches)-1 {
-					b.WriteString("\n")
-				}
-			}
-			b.WriteString("\n\n")
-		}
-
-		// Show scroll indicators
-		if startIdx > 0 {
-			b.WriteString(searchMetaStyle.Render(fmt.Sprintf("... %d results above\n", startIdx)))
-		}
-		if endIdx < len(m.searchResults) {
-			b.WriteString(searchMetaStyle.Render(fmt.Sprintf("... %d results below\n", len(m.searchResults)-endIdx)))
+		if i < end-1 {
+			b.WriteString("\n")
 		}
 	}
 
-	// Footer with comprehensive help
-	b.WriteString("\n\n")
+	b.WriteString("\n")
 	if m.notice != "" {
 		b.WriteString(m.notice)
-	} else if len(m.searchResults) > 0 {
-		b.WriteString("Ctrl+n/p or ↑↓: navigate | Enter: open session | Ctrl+y: copy session ID | esc: back to list")
 	} else {
-		b.WriteString("Type to search (min 2 chars) | esc: back to list | ?: help")
+		b.WriteString(searchFooter(width, len(m.searchResults) > 0))
 	}
-	b.WriteString("\n")
-	b.WriteString(searchMetaStyle.Render("Filters: role:me | role:agent | project:path | after:3h | after:yesterday | before:2024-11-01 | sort:recent"))
-
 	return b.String()
 }
 
-func highlightQuery(text, query string) string {
-	if query == "" {
+// searchFooter is search's shortcut line, leaving out the least needed
+// shortcuts until it fits width cells.
+func searchFooter(width int, hasResults bool) string {
+	if !hasResults {
+		return "esc back"
+	}
+	for _, items := range [][]string{
+		{"↑↓ move", "enter open", "ctrl+y copy ID", "esc back"},
+		{"↑↓ move", "enter open", "esc back"},
+		{"enter open", "esc back"},
+	} {
+		if footer := strings.Join(items, " · "); runewidth.StringWidth(footer) <= width {
+			return footer
+		}
+	}
+	return runewidth.Truncate("enter open · esc back", width, "…")
+}
+
+// highlightTerms marks every occurrence of any of terms in text, ignoring
+// case.
+func highlightTerms(text string, terms []string) string {
+	lowerTerms := make([]string, 0, len(terms))
+	for _, t := range terms {
+		if t = strings.ToLower(t); t != "" {
+			lowerTerms = append(lowerTerms, t)
+		}
+	}
+	if len(lowerTerms) == 0 {
 		return text
 	}
-
-	before, match, after, _, found := cutFold(text, strings.ToLower(text), strings.ToLower(query))
-	if !found {
-		return text
+	var b strings.Builder
+	lower := strings.ToLower(text)
+	for {
+		found := false
+		var before, match, after, lowerAfter string
+		for _, t := range lowerTerms {
+			bf, mt, af, la, ok := cutFold(text, lower, t)
+			if ok && (!found || len(bf) < len(before) || (len(bf) == len(before) && len(mt) > len(match))) {
+				found, before, match, after, lowerAfter = true, bf, mt, af, la
+			}
+		}
+		if !found || match == "" {
+			b.WriteString(text)
+			return b.String()
+		}
+		b.WriteString(before + searchMatchStyle.Render(match))
+		text, lower = after, lowerAfter
 	}
-
-	return before + searchMatchStyle.Render(match) + after
 }
 
 // cutFold is strings.Cut ignoring case. lower is strings.ToLower(text): it has
