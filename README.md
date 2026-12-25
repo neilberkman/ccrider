@@ -72,7 +72,7 @@ Browse your sessions with a polished terminal UI:
 - **p** to toggle project filter (show only current directory)
 - **?** for help
 
-Sessions matching your current directory are highlighted in light green - instantly see which sessions are relevant to your current work.
+Each session takes two lines: the agent, the summary and how long ago it was active, then its folder and message count. A session in the folder you started ccrider in is marked `here`, and one an agent is still running in is marked `LIVE`.
 
 ### 2. Full-Text Search
 

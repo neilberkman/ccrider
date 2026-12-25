@@ -111,7 +111,8 @@ func TestCopySessionIDFromList(t *testing.T) {
 	m := newTestModel()
 	sessions := []sessionItem{{ID: claudeUUID, Summary: "Fix auth bug"}}
 	m.sessions = sessions
-	m.list = createSessionList(sessions, 80, 24)
+	m.width = 120
+	m.list = createSessionList(sessions, 120, 24)
 
 	_, cmd := m.updateList(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	msg := copyMsg(t, cmd)
