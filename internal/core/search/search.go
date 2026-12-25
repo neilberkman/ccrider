@@ -803,3 +803,24 @@ func searchTerms(query string) []searchTerm {
 		terms = append(terms, searchTerm{text: text, fts: fts})
 	}
 }
+
+// HighlightTerms are the words and quoted phrases a relevance search for
+// query matches, for showing where they are in results: common English words
+// are left out unless the query has nothing else, as in relevanceMatch, and
+// a prefix search's * is dropped.
+func HighlightTerms(query string) []string {
+	var all, kept []string
+	for _, term := range searchTerms(query) {
+		if term.text == "" {
+			continue
+		}
+		all = append(all, term.text)
+		if term.phrase || !fillerWords[strings.ToLower(strings.Trim(term.text, ".,;:!?()[]{}'`"))] {
+			kept = append(kept, term.text)
+		}
+	}
+	if len(kept) == 0 {
+		return all
+	}
+	return kept
+}

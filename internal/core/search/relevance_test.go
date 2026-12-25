@@ -245,3 +245,17 @@ func TestParseQueryReadsSort(t *testing.T) {
 		t.Errorf("ParseQuery = sort %q, query %q", f.Sort, f.Query)
 	}
 }
+
+func TestHighlightTerms(t *testing.T) {
+	cases := map[string]string{
+		`what did we decide about the parser`: "decide|parser",
+		`"the parser" crash`:                  "the parser|crash",
+		`pars* crash`:                         "pars|crash",
+		`what is the`:                         "what|is|the",
+	}
+	for query, want := range cases {
+		if got := strings.Join(HighlightTerms(query), "|"); got != want {
+			t.Errorf("HighlightTerms(%q) = %q, want %q", query, got, want)
+		}
+	}
+}

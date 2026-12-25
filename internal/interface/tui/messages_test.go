@@ -440,11 +440,11 @@ func TestSearchFollowsHeadlessToggle(t *testing.T) {
 		t.Errorf("empty search view with headless hidden = %q, want the hidden note", view)
 	}
 	model.searchResults = []searchResult{{SessionID: "interactive", Summary: "Deploy notes"}}
-	if view := model.viewSearch(); !strings.Contains(view, "Found 1 sessions (headless hidden):") {
+	if view := model.viewSearch(); !strings.Contains(view, "Found 1 session (headless hidden)\n") {
 		t.Errorf("search view with headless hidden = %q, want the hidden note on the count", view)
 	}
 	model.showHeadless = true
-	if view := model.viewSearch(); !strings.Contains(view, "Found 1 sessions:") {
+	if view := model.viewSearch(); !strings.Contains(view, "Found 1 session\n") {
 		t.Errorf("search view with headless shown = %q, want the plain count", view)
 	}
 }

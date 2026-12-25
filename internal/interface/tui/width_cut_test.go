@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/mattn/go-runewidth"
 )
 
 func TestCutsFitWidthAndKeepWholeCharacters(t *testing.T) {
@@ -15,8 +16,13 @@ func TestCutsFitWidthAndKeepWholeCharacters(t *testing.T) {
 		searchResults: []searchResult{{Project: "/home/" + strings.Repeat("é", 40) + "/end"}},
 	}
 	got := colorCodes.ReplaceAllString(m.viewSearch(), "")
-	if want := "  ..." + strings.Repeat("é", 19) + "/end\n"; !utf8.ValidString(got) || !strings.Contains(got, want) {
-		t.Errorf("search view = %q, want project line %q", got, want)
+	if !utf8.ValidString(got) || !strings.Contains(got, "/end") {
+		t.Errorf("search view = %q, want the project's last folder in whole characters", got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if runewidth.StringWidth(line) > 30 {
+			t.Errorf("search line %q is wider than 30", line)
+		}
 	}
 
 	// A terminal narrower than the ellipsis used to panic.

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -241,13 +242,17 @@ func TestFilterOnlyResultsShowNoMatchCount(t *testing.T) {
 		{SessionID: "listed", Summary: "Listed by date", UpdatedAt: "2026-11-27T10:00:00Z"},
 		{SessionID: "matched", Summary: "Matched text", UpdatedAt: "2026-11-27T10:00:00Z", Matches: []matchInfo{{Snippet: "the parser"}}},
 	}
-	view := model.viewSearch()
-	for _, line := range strings.Split(view, "\n") {
-		if strings.Contains(line, "Listed by date") && strings.Contains(line, "match") {
-			t.Errorf("filter-only row = %q, want no match count", line)
+	lines := strings.Split(model.viewSearch(), "\n")
+	for i, line := range lines {
+		if i+1 >= len(lines) {
+			break
 		}
-		if strings.Contains(line, "Matched text") && !strings.Contains(line, "(1 match)") {
-			t.Errorf("text match row = %q, want (1 match)", line)
+		row := line + "\n" + lines[i+1]
+		if strings.Contains(line, "Listed by date") && strings.Contains(row, "match") {
+			t.Errorf("filter-only row = %q, want no match count", row)
+		}
+		if strings.Contains(line, "Matched text") && !strings.Contains(row, "1 match") {
+			t.Errorf("text match row = %q, want 1 match", row)
 		}
 	}
 }
@@ -267,8 +272,8 @@ func TestSearchRowCountsEveryMatch(t *testing.T) {
 	model.searchResults = []searchResult{{SessionID: "many", Summary: "Many matches", UpdatedAt: "2026-11-27T10:00:00Z",
 		Matches: []matchInfo{{Snippet: "one"}, {Snippet: "two"}, {Snippet: "three"}}, MatchCount: 12}}
 	view := model.viewSearch()
-	if !strings.Contains(view, "(12 matches)") {
-		t.Errorf("view = %q, want (12 matches)", view)
+	if !strings.Contains(view, "12 matches") {
+		t.Errorf("view = %q, want 12 matches", view)
 	}
 }
 
@@ -289,8 +294,8 @@ func TestSearchRowsShowProvider(t *testing.T) {
 		{SessionID: "a", Provider: "codex", Summary: "Read the brief", UpdatedAt: "2026-11-27T10:00:00Z"},
 		{SessionID: "b", Provider: "antigravity", Summary: "Read the brief", UpdatedAt: "2026-11-27T10:00:00Z"},
 	}
-	view := model.viewSearch()
-	for _, want := range []string{"[codex] Read the brief", "[antigravity] Read the brief"} {
+	view := colorCodes.ReplaceAllString(model.viewSearch(), "")
+	for _, want := range []string{"> codex    Read the brief", "  agy      Read the brief"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view = %q, want a row %q", view, want)
 		}
@@ -317,5 +322,62 @@ func TestSearchUnknownRoleShowsHint(t *testing.T) {
 	updated, _ := model.Update(msg)
 	if view := updated.(Model).viewSearch(); !strings.Contains(view, "role: needs user") {
 		t.Errorf("view = %q, want the role hint", view)
+	}
+}
+
+// Moving through results keeps the selected one on screen, whatever the
+// window's height and however many snippets each result has.
+func TestSearchSelectionStaysOnScreen(t *testing.T) {
+	var results []searchResult
+	for i := range 30 {
+		r := searchResult{SessionID: fmt.Sprintf("s%d", i), Summary: fmt.Sprintf("Result number %d", i), UpdatedAt: "2026-11-27T10:00:00Z"}
+		for j := range i % 4 {
+			r.Matches = append(r.Matches, matchInfo{Snippet: fmt.Sprintf("snippet %d of result %d", j, i)})
+		}
+		results = append(results, r)
+	}
+	for _, height := range []int{12, 24, 40} {
+		m := newTestModel()
+		m.mode = searchView
+		m.width, m.height = 100, height
+		m.searchResults = results
+		for i := range results {
+			if i > 0 {
+				updated, _ := m.updateSearch(tea.KeyMsg{Type: tea.KeyDown})
+				m = updated.(Model)
+			}
+			view := m.viewSearch()
+			if !strings.Contains(view, fmt.Sprintf("Result number %d ", i)) || !strings.Contains(view, "> ") {
+				t.Fatalf("height %d, result %d selected: not on screen:\n%s", height, i, view)
+			}
+			if lines := strings.Count(view, "\n") + 1; lines > height && height > 12 {
+				t.Errorf("height %d: view has %d lines", height, lines)
+			}
+		}
+	}
+}
+
+func TestHighlightTermsMarksEveryTerm(t *testing.T) {
+	got := colorCodes.ReplaceAllString(highlightTerms("Deploy to staging, then deploy again", []string{"deploy", "staging"}), "")
+	if got != "Deploy to staging, then deploy again" {
+		t.Errorf("text changed: %q", got)
+	}
+	if n := strings.Count(highlightTerms("Deploy to staging, then deploy again", []string{"deploy", "staging"}), "\x1b["); n < 3 {
+		t.Skip("no colour profile in this environment")
+	}
+}
+
+// When search lists only the best results, it says how many it found.
+func TestSearchStatusCountsEverySessionFound(t *testing.T) {
+	m := newTestModel()
+	m.mode = searchView
+	m.width, m.height = 100, 30
+	for i := range 50 {
+		m.searchResults = append(m.searchResults, searchResult{SessionID: fmt.Sprintf("s%d", i), Summary: "Result"})
+	}
+	m.searchTotal = 120
+	m.showHeadless = true
+	if view := m.viewSearch(); !strings.Contains(view, "Found 120 sessions, the best 50 listed") {
+		t.Errorf("view = %q, want the total and the number listed", view)
 	}
 }

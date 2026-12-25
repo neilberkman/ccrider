@@ -57,6 +57,7 @@ type searchPauseMsg struct {
 
 type searchResultsMsg struct {
 	results []searchResult
+	total   int    // sessions found, before results was cut to the ones shown
 	note    string // Shown instead of "No results found", e.g. for an unknown role
 	seq     uint64 // Sequence number to match against current search
 }
@@ -107,8 +108,8 @@ func performSearch(ctx context.Context, database *db.DB, query string, showHeadl
 				MatchCount: len(coreSession.Matches),
 			}
 
-			// Limit to 3 matches per session for display (interface concern)
-			matchLimit := 3
+			// Show the matches that carry snippets (interface concern)
+			matchLimit := search.SnippetsPerSession
 			if len(coreSession.Matches) > matchLimit {
 				coreSession.Matches = coreSession.Matches[:matchLimit]
 			}
@@ -125,11 +126,12 @@ func performSearch(ctx context.Context, database *db.DB, query string, showHeadl
 		}
 
 		// Limit to 50 sessions for display (interface concern - pagination)
+		total := len(results)
 		if len(results) > 50 {
 			results = results[:50]
 		}
 
-		return searchResultsMsg{results: results, seq: seq}
+		return searchResultsMsg{results: results, total: total, seq: seq}
 	}
 }
 

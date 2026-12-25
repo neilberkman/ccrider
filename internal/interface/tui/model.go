@@ -50,6 +50,7 @@ type Model struct {
 	// Search state
 	searchInput       textinput.Model
 	searchResults     []searchResult
+	searchTotal       int // sessions the search found; searchResults holds the first of them
 	searchSelectedIdx int
 	searchViewOffset  int                // First visible result index (for scrolling)
 	searchSeq         uint64             // Sequence number to discard stale search results
@@ -434,6 +435,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Only accept results if sequence matches current search (discard stale results)
 		if msg.seq == m.searchSeq {
 			m.searchResults = msg.results
+			m.searchTotal = max(msg.total, len(msg.results))
 			m.searchNote = msg.note
 			m.searchPending = false
 		}

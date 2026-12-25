@@ -60,10 +60,6 @@ var (
 	searchMetaStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.AdaptiveColor{Light: "243", Dark: "246"}) // Lighter gray for dark terminals
 
-	searchSelectedStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.AdaptiveColor{Light: "90", Dark: "170"}).
-				Bold(true)
-
 	// Help view styles.
 	// Body uses the terminal's DEFAULT foreground (no explicit color) so it
 	// always contrasts with the background on any theme — a hardcoded gray

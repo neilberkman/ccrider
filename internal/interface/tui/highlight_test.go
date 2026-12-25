@@ -18,7 +18,7 @@ func TestHighlightKeepsTextWhenLowerCaseChangesLength(t *testing.T) {
 		{"i", "İ"},
 	} {
 		for name, got := range map[string]string{
-			"search result": highlightQuery(tc.text, tc.query),
+			"search result": highlightTerms(tc.text, []string{tc.query}),
 			"session line":  highlightLineWithOccurrence(tc.text, tc.query, true, 0),
 		} {
 			if plain := colorCodes.ReplaceAllString(got, ""); plain != tc.text {
