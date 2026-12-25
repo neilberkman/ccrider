@@ -86,6 +86,8 @@ ccrider search deploy --role agent                  # only the agent's replies
 
 Powered by SQLite FTS5 - search message content, filter by project, date or role, get results instantly. Filters go in the query, in `ccrider search` and in TUI search alike: `project:<path>`, `after:<date>`, `before:<date>` (dates like `2024-01-01`, `yesterday`, `3h` or `7d`), and `role:user` or `role:assistant` (`me` and `agent` for short). `role:user` matches only what you typed: tool output and text the agent's harness inserts, such as background-task notifications and slash-command output, are left out.
 
+Results are ranked by relevance. Any of your words can match, so a session is found even when the words are spread over several messages, and messages with more of them, and rarer ones, rank first. Common English words such as `the` or `what` are ignored, and a `"quoted phrase"` must match as written. Among sessions that match about as well as each other, recent ones come first. Add `sort:recent` (or `--sort recent`) to list only sessions with a message holding every word, newest first.
+
 ### 3. Resume Sessions
 
 Press **r** in the TUI to launch the provider's resume command in the right directory with the right session. Use **c** to copy that command or **o** to open it in a new terminal. Pi resumes with `pi --session <id>` and forks with `pi --fork <id>`; Antigravity CLI sessions resume with `agy --conversation <id>` and fork interactively with `/fork`; Antigravity IDE and desktop app conversations are searchable and browsable but have no terminal resume command, so reopen them in the app; Amp resumes with `amp threads continue <id>`.
@@ -165,7 +167,7 @@ Use command `ccrider` with args `["serve-mcp"]`.
 
 ### Available Tools
 
-- **search_sessions** - Full-text search across all session content with date/project/provider filters
+- **search_sessions** - Full-text search across all session content, ranked by relevance, with date/project/provider filters
 - **list_recent_sessions** - Get recent sessions, optionally filtered by project or provider
 - **get_session_messages** - Get messages from a session (supports tail mode, context around search matches)
 - **generate_session_anchor** - Save a unique session anchor, optionally with a descriptive label and a known session ID

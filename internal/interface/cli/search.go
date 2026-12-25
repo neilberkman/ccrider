@@ -16,6 +16,7 @@ import (
 var (
 	searchLimit int
 	searchRole  string
+	searchSort  string
 )
 
 var searchCmd = &cobra.Command{
@@ -45,6 +46,7 @@ func init() {
 	rootCmd.AddCommand(searchCmd)
 	searchCmd.Flags().IntVar(&searchLimit, "limit", 50, "Maximum number of sessions to show")
 	searchCmd.Flags().StringVar(&searchRole, "role", "", "Only match messages from this role: user (your prompts) or assistant (the agent's replies); same as role: in the query")
+	searchCmd.Flags().StringVar(&searchSort, "sort", "", "relevance (the default) or recent: newest first, with every word in one message; same as sort: in the query")
 }
 
 func runSearch(cmd *cobra.Command, args []string) error {
@@ -64,6 +66,9 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	filters := search.ParseQuery(query)
 	if searchRole != "" {
 		filters.Role = searchRole
+	}
+	if searchSort != "" {
+		filters.Sort = searchSort
 	}
 
 	sessionResults, err := search.SearchWithFilters(database, filters)

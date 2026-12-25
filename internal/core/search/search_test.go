@@ -631,8 +631,8 @@ func TestSearchWithFiltersContextStopsWhenCancelled(t *testing.T) {
 }
 
 // search keeps the newest matches, breaking timestamp ties by message id, and
-// every match it keeps has its snippet: snippets are computed after the LIMIT
-// now, only for the kept rows.
+// the session's first SnippetsPerSession of them have their snippets:
+// snippets are computed after the LIMIT, only for the matches shown.
 func TestSearchKeepsNewestMatchesWithSnippets(t *testing.T) {
 	database, err := db.New(filepath.Join(t.TempDir(), "snippets.db"))
 	if err != nil {
@@ -661,15 +661,18 @@ func TestSearchKeepsNewestMatchesWithSnippets(t *testing.T) {
 		}
 	}
 
-	hits, err := search(context.Background(), database, "parser", "messages_fts", 5, false, "")
+	hits, err := search(context.Background(), database, matchQuery{text: "parser", table: "messages_fts", limit: 5, sort: SortRecent})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, h := range hits {
+	for i, h := range hits {
 		got = append(got, h.MessageUUID)
-		if !strings.Contains(h.MessageText, "parser") {
+		switch {
+		case i < SnippetsPerSession && !strings.Contains(h.MessageText, "parser"):
 			t.Errorf("%s: snippet = %q, want one containing the match", h.MessageUUID, h.MessageText)
+		case i >= SnippetsPerSession && h.MessageText != "":
+			t.Errorf("%s: snippet = %q, want none past the session's first %d matches", h.MessageUUID, h.MessageText, SnippetsPerSession)
 		}
 	}
 	// Newest first, and among the four tied messages the higher id first.
@@ -712,7 +715,7 @@ func TestSearchRole(t *testing.T) {
 	}
 	matched := func(role string, limit int) string {
 		t.Helper()
-		hits, err := search(context.Background(), database, "parser", "messages_fts", limit, false, role)
+		hits, err := search(context.Background(), database, matchQuery{text: "parser", table: "messages_fts", limit: limit, sort: SortRecent, role: role})
 		if err != nil {
 			t.Fatal(err)
 		}

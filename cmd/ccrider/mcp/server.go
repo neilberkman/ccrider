@@ -35,6 +35,7 @@ type SearchSessionsArgs struct {
 	AnchorPhrase     string `json:"anchor_phrase,omitempty" jsonschema:"description=Exact phrase that must exist in the session (used to find current session - pick a unique phrase you just said/saw)"`
 	ExactMatch       bool   `json:"exact_match,omitempty" jsonschema:"description=If true, query is treated as an exact phrase (auto-quoted for you)"`
 	Role             string `json:"role,omitempty" jsonschema:"description=Only match messages from this role: user (the user's own prompts) or assistant (the agent's replies)"`
+	Sort             string `json:"sort,omitempty" jsonschema:"description=relevance (default) or recent: newest first, with every word in one message"`
 }
 
 // ListRecentSessionsArgs defines arguments for the list_recent_sessions tool
@@ -214,10 +215,10 @@ func StartServer(dbPath, version string) error {
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithDescription("Search coding agent sessions for a query string across all message content. Can search current session only, exclude current session, or search all sessions. Supports date, project, and provider filtering.\n\nTO FIND EARLIER CONTEXT IN YOUR CURRENT SESSION (disappeared due to context compaction): Use anchor_phrase with a unique phrase you just said or saw - this identifies your session. Then query searches only within that session. The server syncs its database in the background, and an anchor_phrase search that finds nothing waits for a fresh sync and retries, so even messages from moments ago are searchable."),
+		mcp.WithDescription("Search coding agent sessions for a query string across all message content. Can search current session only, exclude current session, or search all sessions. Supports date, project, and provider filtering.\n\nResults are ranked by relevance. Any of the query's words can match, so describe what you are looking for in several words: the distinctive ones count most, and common English words such as the or what are ignored. A \"quoted phrase\" must match as written. Among sessions that match about equally well, recent ones rank first. sort: \"recent\" instead lists sessions with every word in one message, newest first.\n\nTO FIND EARLIER CONTEXT IN YOUR CURRENT SESSION (disappeared due to context compaction): Use anchor_phrase with a unique phrase you just said or saw - this identifies your session. Then query searches only within that session. The server syncs its database in the background, and an anchor_phrase search that finds nothing waits for a fresh sync and retries, so even messages from moments ago are searchable."),
 		mcp.WithString("query",
 			mcp.Required(),
-			mcp.Description("Search term to match against message content")),
+			mcp.Description("Words or \"quoted phrases\" to find in message content")),
 		mcp.WithNumber("limit",
 			mcp.Description("Max number of sessions to return (default: 10)")),
 		mcp.WithString("project",
@@ -238,6 +239,8 @@ func StartServer(dbPath, version string) error {
 			mcp.Description(providerFilterDescription())),
 		mcp.WithString("role",
 			mcp.Description("Only match messages from one side of the conversation: \"user\" for the user's own prompts (tool output and text the agent's harness inserted, such as task notifications, are left out) or \"assistant\" for the agent's replies. Omit to search both. Use \"user\" to find what the user asked for.")),
+		mcp.WithString("sort",
+			mcp.Description("\"relevance\" (the default) ranks the best matches first. \"recent\" lists sessions with a message holding every word, newest first.")),
 	)
 	s.AddTool(searchTool, makeSearchSessionsHandler(database, liveCache, syncer))
 
@@ -454,6 +457,7 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 			AfterDate:        args.AfterDate,
 			BeforeDate:       args.BeforeDate,
 			Role:             args.Role,
+			Sort:             args.Sort,
 		}
 
 		// Call core search with filters (business logic in core)
@@ -474,6 +478,7 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 			}
 
 			result := toSessionMatch(coreSession, cfg)
+			result.MatchCount = len(coreSession.Matches)
 
 			// Limit to 3 matches per session for display (interface concern)
 			matchLimit := 3
@@ -489,7 +494,6 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 				})
 			}
 
-			result.MatchCount = len(result.Matches)
 			results = append(results, result)
 
 			// Apply pagination limit (interface concern)
