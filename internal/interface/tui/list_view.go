@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/list"
@@ -20,33 +22,56 @@ func (i sessionListItem) FilterValue() string {
 	return i.session.Summary + " " + i.session.LastCwd
 }
 
-func (i sessionListItem) Title() string {
-	title := i.session.Summary
-	if title == "" {
-		if len(i.session.ID) > 12 {
-			title = i.session.ID[:12] + "..."
-		} else {
-			title = i.session.ID
-		}
-	}
-	if i.session.Provider != "" {
-		title = "[" + i.session.Provider + "] " + title
-	}
-	if i.session.Live {
-		title = "● " + title
-	}
-	return title
+// The session list shows each session on two lines that line up in columns:
+//
+//	> claude   Fix the flaky parser test on Windows                 14m
+//	           ~/work/ccrider · 42 msgs · here                     LIVE
+//
+// The gutter marks the selected session, the provider and age sit in fixed
+// columns, and the folder line starts under the summary. Being selected,
+// being in the current folder and being live each have a place of their own,
+// so none of them moves the text.
+const (
+	listGutterWidth   = 2
+	listProviderWidth = 8
+	listAgeWidth      = 5
+	// Below this width the provider moves to the folder line.
+	listNarrowWidth = 50
+)
+
+// Short provider names that fit the provider column.
+var providerLabels = map[string]string{
+	"antigravity":         "agy",
+	"antigravity-ide":     "agy-ide",
+	"antigravity-desktop": "agy-desk",
 }
 
-func (i sessionListItem) Description() string {
-	return fmt.Sprintf("%s | %d messages | Updated: %s",
-		i.session.LastCwd, i.session.MessageCount, formatTime(i.session.UpdatedAt))
+func providerLabel(provider string) string {
+	if label, ok := providerLabels[provider]; ok {
+		return label
+	}
+	return provider
 }
 
-// Custom delegate to handle current directory highlighting
+// sessionTitle is the session's summary, or the start of its ID when it has
+// none.
+func sessionTitle(s sessionItem) string {
+	if s.Summary != "" {
+		return s.Summary
+	}
+	if len(s.ID) > 12 {
+		return s.ID[:12] + "…"
+	}
+	return s.ID
+}
+
+// Custom delegate that draws each session as two aligned lines.
 type sessionDelegate struct {
 	list.DefaultDelegate
 }
+
+func (d sessionDelegate) Height() int  { return 2 }
+func (d sessionDelegate) Spacing() int { return 0 }
 
 func (d sessionDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
 	s, ok := item.(sessionListItem)
@@ -54,35 +79,96 @@ func (d sessionDelegate) Render(w io.Writer, m list.Model, index int, item list.
 		d.DefaultDelegate.Render(w, m, index, item)
 		return
 	}
+	first, second := renderSessionRow(s.session, m.Width(), index == m.Index(), time.Now())
+	_, _ = fmt.Fprintf(w, "%s\n%s", first, second)
+}
 
-	// Get title and description
-	title := s.Title()
-	desc := s.Description()
+// renderSessionRow draws a session's two lines at width cells.
+func renderSessionRow(s sessionItem, width int, selected bool, now time.Time) (string, string) {
+	providerWidth := listProviderWidth + 1
+	if width < listNarrowWidth {
+		providerWidth = 0
+	}
+	main := max(width-listGutterWidth-providerWidth-1-listAgeWidth, 8)
 
-	// Apply current directory styling if needed
-	if s.session.MatchesCurrentDir {
-		if index == m.Index() {
-			// Selected item - use selected style
-			title = selectedItemStyle.Render(title)
-			desc = selectedItemStyle.Faint(true).Render(desc)
-		} else {
-			// Not selected - use current directory style
-			title = currentDirItemStyle.Render(title)
-			desc = itemStyle.Render(desc)
-		}
-	} else {
-		if index == m.Index() {
-			// Selected item
-			title = selectedItemStyle.Render(title)
-			desc = selectedItemStyle.Faint(true).Render(desc)
-		} else {
-			// Normal item
-			title = itemStyle.Render(title)
-			desc = itemStyle.Render(desc)
-		}
+	gutter := "  "
+	if selected {
+		gutter = "> "
+	}
+	title := runewidth.FillRight(runewidth.Truncate(sessionTitle(s), main, "…"), main)
+	age := runewidth.FillLeft(compactAge(s.UpdatedAt, now), listAgeWidth)
+
+	var head, tail string
+	if providerWidth == 0 && s.Provider != "" {
+		head = providerLabel(s.Provider) + " · "
+	}
+	tail = " · " + fmt.Sprintf("%d %s", s.MessageCount, map[bool]string{true: "msg", false: "msgs"}[s.MessageCount == 1])
+	if s.MatchesCurrentDir {
+		tail += " · here"
+	}
+	path := shortenPath(s.LastCwd, max(main-runewidth.StringWidth(head)-runewidth.StringWidth(tail), 8))
+	meta := runewidth.FillRight(runewidth.Truncate(head+path+tail, main, "…"), main)
+	live := strings.Repeat(" ", listAgeWidth)
+	if s.Live {
+		live = runewidth.FillLeft("LIVE", listAgeWidth)
 	}
 
-	_, _ = fmt.Fprintf(w, "%s\n%s", title, desc)
+	titleStyle := lipgloss.NewStyle()
+	if selected {
+		titleStyle = listSelectedStyle
+	}
+	provider := ""
+	indent := ""
+	if providerWidth > 0 {
+		provider = listProviderStyle.Render(runewidth.FillRight(runewidth.Truncate(providerLabel(s.Provider), listProviderWidth, "…"), listProviderWidth)) + " "
+		indent = strings.Repeat(" ", providerWidth)
+	}
+	first := listSelectedStyle.Render(gutter) + provider + titleStyle.Render(title) + " " + listMetaStyle.Render(age)
+	second := "  " + indent + listMetaStyle.Render(meta) + " " + listLiveStyle.Render(live)
+	return first, second
+}
+
+// shortenPath fits a folder in width cells: the home folder becomes ~, and a
+// long path keeps its first part and its last folders.
+func shortenPath(path string, width int) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && (path == home || strings.HasPrefix(path, home+string(os.PathSeparator))) {
+		path = "~" + path[len(home):]
+	}
+	if runewidth.StringWidth(path) <= width {
+		return path
+	}
+	parts := strings.Split(path, "/")
+	for keep := len(parts) - 2; keep >= 1; keep-- {
+		if short := parts[0] + "/…/" + strings.Join(parts[len(parts)-keep:], "/"); runewidth.StringWidth(short) <= width {
+			return short
+		}
+	}
+	return runewidth.TruncateLeft(path, runewidth.StringWidth(path)-width+1, "…")
+}
+
+// compactAge is how long ago t was in a few characters: now, 14m, 3h, 2d,
+// 5w, 8mo or 2y.
+func compactAge(t string, now time.Time) string {
+	parsed, ok := parseTime(t)
+	if !ok {
+		return ""
+	}
+	age := now.Sub(parsed)
+	switch {
+	case age < time.Minute:
+		return "now"
+	case age < time.Hour:
+		return fmt.Sprintf("%dm", int(age.Minutes()))
+	case age < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(age.Hours()))
+	case age < 14*24*time.Hour:
+		return fmt.Sprintf("%dd", int(age.Hours()/24))
+	case age < 60*24*time.Hour:
+		return fmt.Sprintf("%dw", int(age.Hours()/24/7))
+	case age < 365*24*time.Hour:
+		return fmt.Sprintf("%dmo", int(age.Hours()/24/30))
+	}
+	return fmt.Sprintf("%dy", int(age.Hours()/24/365))
 }
 
 func createSessionList(sessions []sessionItem, width, height int) list.Model {
@@ -246,7 +332,7 @@ func (m Model) viewList() string {
 		if m.showHeadless {
 			headlessKey = "a hide headless"
 		}
-		helpText = "↑/k up • ↓/j down • / filter • " + headlessKey + " • e export • y copy ID • q quit • ? more"
+		helpText = listFooter(m.width, headlessKey)
 		if m.notice != "" {
 			helpText = m.notice
 		}
@@ -268,20 +354,41 @@ func (m Model) viewList() string {
 }
 
 func formatTime(t string) string {
-	// Try RFC3339 first (preferred — preserves timezone)
-	parsed, err := time.Parse(time.RFC3339, t)
-	if err != nil {
-		// Try with fractional seconds
-		parsed, err = time.Parse("2006-01-02T15:04:05.999Z07:00", t)
-		if err != nil {
-			// Legacy: no timezone (treated as local time)
-			parsed, err = time.Parse("2006-01-02 15:04:05", t)
-			if err != nil {
-				return t
-			}
-			// Assume local time since no timezone was provided
-			parsed = parsed.In(time.Local)
-		}
+	parsed, ok := parseTime(t)
+	if !ok {
+		return t
 	}
 	return humanize.Time(parsed)
+}
+
+// parseTime reads a stored timestamp. One without a time zone is local time.
+func parseTime(t string) (time.Time, bool) {
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05.999Z07:00", "2006-01-02 15:04:05.999999999 -0700 MST"} {
+		if parsed, err := time.Parse(layout, t); err == nil {
+			return parsed, true
+		}
+	}
+	if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", t, time.Local); err == nil {
+		return parsed, true
+	}
+	return time.Time{}, false
+}
+
+// listFooter is the list's shortcut line, leaving out the least needed
+// shortcuts until it fits width cells.
+func listFooter(width int, headlessKey string) string {
+	items := []string{"↑↓ move", "/ search", headlessKey, "e export", "y copy ID", "? help", "q quit"}
+	for _, drop := range []string{"y copy ID", "e export", "↑↓ move", ""} {
+		footer := strings.Join(items, " · ")
+		if drop == "" || runewidth.StringWidth(footer) <= width {
+			return footer
+		}
+		for i, item := range items {
+			if item == drop {
+				items = append(items[:i], items[i+1:]...)
+				break
+			}
+		}
+	}
+	return strings.Join(items, " · ")
 }

@@ -10,17 +10,22 @@ var (
 			Bold(true).
 			Foreground(lipgloss.AdaptiveColor{Light: "127", Dark: "205"})
 
-	itemStyle = lipgloss.NewStyle().
-			PaddingLeft(2)
-
-	selectedItemStyle = lipgloss.NewStyle().
-				PaddingLeft(1).
+	// The selected session's gutter marker and summary.
+	listSelectedStyle = lipgloss.NewStyle().
 				Foreground(lipgloss.AdaptiveColor{Light: "90", Dark: "170"}).
 				Bold(true)
 
-	currentDirItemStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(lipgloss.AdaptiveColor{Light: "28", Dark: "120"}) // Light green - contrasts better with purple selection
+	listProviderStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.AdaptiveColor{Light: "61", Dark: "146"})
+
+	// Folder, message count and age.
+	listMetaStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.AdaptiveColor{Light: "243", Dark: "246"})
+
+	// Green means only that a session is running.
+	listLiveStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.AdaptiveColor{Light: "28", Dark: "10"}).
+			Bold(true)
 
 	// Detail view styles
 	userStyle = lipgloss.NewStyle().

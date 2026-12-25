@@ -528,8 +528,8 @@ func TestListFooterCountsHiddenHeadlessSessions(t *testing.T) {
 		hidden int
 		footer string
 	}{
-		{425, "a show headless (425 hidden) •"},
-		{0, "a show headless •"},
+		{425, "a show headless (425 hidden) ·"},
+		{0, "a show headless ·"},
 	} {
 		model.hiddenHeadless = tc.hidden
 		if view := model.viewList(); !strings.Contains(view, tc.footer) {
