@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.25.0] - 2026-12-24
+
+### Changed
+
+- **Search ranks by relevance** ([#80](https://github.com/neilberkman/ccrider/pull/80)) — any of your words can match, so a session is found even when they are spread over several messages, and messages with more of them, and rarer ones, rank first. Common English words such as `the` or `what` are left out, and a `"quoted phrase"` must match as written. A session's best three matches decide its place, and among sessions that match about as well, recent ones come first, while a strong old match still beats a weak new one. Before, every word had to be in one message, only the newest 1,000 matching messages counted, and sessions were ranked by how many of those they had. On Marrow's public benchmark the right session now comes first for 70% of recall-eval's 240 questions instead of 45%, and is in the top five for 89% instead of 65%. `sort:recent` (`--sort recent`, or the MCP tool's `sort`) keeps the old matching, every word in one message, and lists sessions newest first. This applies to TUI search, `ccrider search` and the MCP server
+- **The session list lines up in columns** ([#78](https://github.com/neilberkman/ccrider/pull/78), [#73](https://github.com/neilberkman/ccrider/issues/73)) — each session takes two lines: the agent in a fixed column, the summary and how long ago it was active, then its folder and message count, with `here` for the folder you started ccrider in and `LIVE` for a running agent. Moving the cursor no longer shifts text, green means only `LIVE`, and an 80×24 terminal shows 11 sessions instead of 7. Thanks to @Evidlo for the mockups
+- **The session view reads as a conversation** ([#79](https://github.com/neilberkman/ccrider/pull/79)) — the session's title and one line of details, then each message's role and age on one line and its text indented under it, wrapped to the window. Resizing the window reflows the conversation, and the shortcuts take one line
+- **Search results use the session list's columns** ([#83](https://github.com/neilberkman/ccrider/pull/83)) — with up to three snippets under each session, every word the search matched highlighted, and the selected result kept on screen
+
+### Fixed
+
+- **Filters no longer lose matches** ([#80](https://github.com/neilberkman/ccrider/pull/80)) — provider, project, session and date filters applied after the newest 1,000 matches were picked, so newer matches elsewhere could crowd out the ones asked for. They now apply first
+- **Match counts are complete** ([#80](https://github.com/neilberkman/ccrider/pull/80)) — TUI search and the MCP server's `match_count` counted only the three matches shown
+- **Message headings have colour on dark terminals** ([#77](https://github.com/neilberkman/ccrider/pull/77)) — the user, assistant and system headings were uncoloured there
+- **Only sessions in the current folder are marked** ([#77](https://github.com/neilberkman/ccrider/pull/77)) — a session in `/work/app-old` counted as in `/work/app`
+- **The session view titles a session without a summary** ([#79](https://github.com/neilberkman/ccrider/pull/79)) — it showed the session ID; it now uses the first prompt, as the list does, and Markdown export keeps that title on one line
+- **Shortcut hints name the right keys** ([#77](https://github.com/neilberkman/ccrider/pull/77)) — `q` goes back from the session view rather than quitting, and search moves with Ctrl+n and Ctrl+p
+- **The MCP registry and bundle listings name Rovo CLI** ([#81](https://github.com/neilberkman/ccrider/pull/81))
+
 ## [1.24.1] - 2026-12-23
 
 1.24.0 was tagged but never published: its release build could not get a macOS runner. Its changes are in this release.
