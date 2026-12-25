@@ -53,6 +53,9 @@ func GenerateMarkdown(database *db.DB, sessionID string) (string, error) {
 		if msg.Sender != "" {
 			label = strings.ToUpper(msg.Sender)
 		}
+		if msg.Injected {
+			label = "SYSTEM"
+		}
 
 		// Message header
 		b.WriteString("**")

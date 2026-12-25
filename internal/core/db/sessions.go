@@ -381,13 +381,14 @@ func (db *DB) GetSessionDetail(sessionID string) (*SessionDetail, error) {
 	// Get all messages for this session
 	messagesQuery := `
 		SELECT
-			type,
-			sender,
-			text_content,
-			timestamp
-		FROM messages
-		WHERE session_id = (SELECT id FROM sessions WHERE session_id = ?)
-		ORDER BY sequence ASC
+			m.type,
+			m.sender,
+			m.text_content,
+			m.timestamp,
+			m.type = 'user' AND NOT COALESCE(` + UserPromptSQL("m") + `, 1)
+		FROM messages m
+		WHERE m.session_id = (SELECT id FROM sessions WHERE session_id = ?)
+		ORDER BY m.sequence ASC
 	`
 
 	rows, err := db.Query(messagesQuery, sessionID)
@@ -398,7 +399,7 @@ func (db *DB) GetSessionDetail(sessionID string) (*SessionDetail, error) {
 
 	for rows.Next() {
 		var msg SessionMessage
-		err := rows.Scan(&msg.Type, &msg.Sender, &msg.Content, &msg.Timestamp)
+		err := rows.Scan(&msg.Type, &msg.Sender, &msg.Content, &msg.Timestamp, &msg.Injected)
 		if err != nil {
 			return nil, err
 		}
@@ -504,6 +505,9 @@ type SessionMessage struct {
 	Content   string
 	Timestamp time.Time
 	Sequence  int
+	// Injected marks a user-role message the user did not write: a tool's
+	// output or text the agent's harness added. Set by GetSessionDetail.
+	Injected bool
 }
 
 // RecoveryContext contains information needed to start a recovery session

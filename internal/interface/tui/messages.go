@@ -242,6 +242,7 @@ func loadSessionDetail(database *db.DB, sessionID string) tea.Cmd {
 				Type:      coreMsg.Type,
 				Content:   coreMsg.Content,
 				Timestamp: coreMsg.Timestamp.Format(time.RFC3339),
+				Injected:  coreMsg.Injected,
 			})
 		}
 

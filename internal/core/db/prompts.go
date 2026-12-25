@@ -36,10 +36,12 @@ var injectedUserMessagePatterns = []string{
 func UserPromptSQL(m string) string {
 	parts := []string{
 		m + ".type = 'user'",
-		"NOT (COALESCE(json_valid(" + m + ".content), 0)" +
-			" AND json_type(" + m + ".content, '$.content') = 'array'" +
+		// CASE, not AND: SQLite may evaluate AND's sides in any order, and
+		// the JSON functions fail on content that isn't JSON.
+		"NOT (CASE WHEN json_valid(" + m + ".content) THEN" +
+			" COALESCE(json_type(" + m + ".content, '$.content') = 'array', 0)" +
 			" AND EXISTS (SELECT 1 FROM json_each(" + m + ".content, '$.content')" +
-			" WHERE json_extract(value, '$.type') = 'tool_result'))",
+			" WHERE json_extract(value, '$.type') = 'tool_result') ELSE 0 END)",
 	}
 	for _, pattern := range injectedUserMessagePatterns {
 		parts = append(parts, m+".text_content NOT LIKE '"+pattern+"'")

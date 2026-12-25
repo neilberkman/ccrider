@@ -135,6 +135,7 @@ type messageItem struct {
 	Type      string
 	Content   string
 	Timestamp string
+	Injected  bool // a user-role message the user did not write
 }
 
 type searchResult struct {
