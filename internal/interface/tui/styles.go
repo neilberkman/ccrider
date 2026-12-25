@@ -24,15 +24,15 @@ var (
 
 	// Detail view styles
 	userStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "30", Dark: "cyan"}).
+			Foreground(lipgloss.AdaptiveColor{Light: "30", Dark: "14"}).
 			Bold(true)
 
 	assistantStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "28", Dark: "green"}).
+			Foreground(lipgloss.AdaptiveColor{Light: "28", Dark: "10"}).
 			Bold(true)
 
 	systemStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "130", Dark: "yellow"}).
+			Foreground(lipgloss.AdaptiveColor{Light: "130", Dark: "11"}).
 			Bold(true)
 
 	timestampStyle = lipgloss.NewStyle().
@@ -73,5 +73,5 @@ var (
 
 	helpHeadingStyle = lipgloss.NewStyle().
 				Bold(true).
-				Foreground(lipgloss.AdaptiveColor{Light: "30", Dark: "cyan"})
+				Foreground(lipgloss.AdaptiveColor{Light: "30", Dark: "14"})
 )

@@ -243,7 +243,7 @@ func (m Model) viewSearch() string {
 	if m.notice != "" {
 		b.WriteString(m.notice)
 	} else if len(m.searchResults) > 0 {
-		b.WriteString("Ctrl+j/k or ↑↓: navigate | Enter: open session | Ctrl+y: copy session ID | esc: back to list | ?: help")
+		b.WriteString("Ctrl+n/p or ↑↓: navigate | Enter: open session | Ctrl+y: copy session ID | esc: back to list")
 	} else {
 		b.WriteString("Type to search (min 2 chars) | esc: back to list | ?: help")
 	}

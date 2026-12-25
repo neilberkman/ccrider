@@ -770,7 +770,7 @@ func (m Model) viewDetail() string {
 		if m.notice != "" {
 			footer += "\n\n" + m.notice
 		} else {
-			footer += "\n\ne: export" + resumeHints + " | y: copy ID | /: search | j/k: scroll | esc: back | q: quit"
+			footer += "\n\ne: export" + resumeHints + " | y: copy ID | /: search | j/k: scroll | esc/q: back"
 		}
 		content += footer
 	}

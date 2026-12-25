@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -175,7 +176,7 @@ func loadSessionsNow(database *db.DB, filterByProject bool, showHeadless bool, p
 		}
 		_, s.Live = liveIDs[cs.SessionID]
 
-		if projectPath != "" && strings.Contains(s.LastCwd, projectPath) {
+		if projectPath != "" && inDirectory(s.LastCwd, projectPath) {
 			s.MatchesCurrentDir = true
 		}
 		sessions = append(sessions, s)
@@ -448,4 +449,20 @@ func deferredIDs(ids []string, limit int) string {
 		suffix = fmt.Sprintf(", and %d more", len(ids)-limit)
 	}
 	return strings.Join(shown, ", ") + suffix
+}
+
+// inDirectory reports whether dir is root or a folder inside it. Comparing
+// whole path components keeps /work/app-old from counting as inside /work/app.
+func inDirectory(dir, root string) bool {
+	if dir == "" || root == "" {
+		return false
+	}
+	dir, root = filepath.Clean(dir), filepath.Clean(root)
+	if dir == root {
+		return true
+	}
+	if !strings.HasSuffix(root, string(filepath.Separator)) {
+		root += string(filepath.Separator)
+	}
+	return strings.HasPrefix(dir, root)
 }
