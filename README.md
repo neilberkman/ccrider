@@ -86,7 +86,7 @@ ccrider search deploy --role agent                  # only the agent's replies
 
 Powered by SQLite FTS5 - search message content, filter by project, date or role, get results instantly. Filters go in the query, in `ccrider search` and in TUI search alike: `project:<path>`, `after:<date>`, `before:<date>` (dates like `2024-01-01`, `yesterday`, `3h` or `7d`), and `role:user` or `role:assistant` (`me` and `agent` for short). `role:user` matches only what you typed: tool output and text the agent's harness inserts, such as background-task notifications and slash-command output, are left out.
 
-Results are ranked by relevance. Any of your words can match, so a session is found even when the words are spread over several messages, and messages with more of them, and rarer ones, rank first. Common English words such as `the` or `what` are ignored, and a `"quoted phrase"` must match as written. Among sessions that match about as well as each other, recent ones come first. Add `sort:recent` (or `--sort recent`) to list only sessions with a message holding every word, newest first.
+Results are ranked by relevance. Any of your words can match, so a session is found even when the words are spread over several messages, and messages with more of them, and rarer ones, rank first. Common English words such as `the` or `what` are ignored, and a `"quoted phrase"` must match as written. Among sessions that match about as well as each other, recent ones come first. Add `sort:recent` (or `--sort recent`) to list only sessions with a message holding every word, newest first. In TUI search, **Ctrl+r** switches between the two orders.
 
 ### 3. Resume Sessions
 

@@ -69,12 +69,16 @@ type exportCompletedMsg struct {
 }
 
 // performSearch runs a search and reports its results, or nothing when ctx
-// was cancelled because a newer search replaced it.
-func performSearch(ctx context.Context, database *db.DB, query string, showHeadless bool, seq uint64) tea.Cmd {
+// was cancelled because a newer search replaced it. order is the sort used
+// when the query has no sort: of its own.
+func performSearch(ctx context.Context, database *db.DB, query string, showHeadless bool, order string, seq uint64) tea.Cmd {
 	return func() tea.Msg {
 		// Parse filters from query using centralized core parser
 		filters := search.ParseQuery(query)
 		filters.HideHeadless = !showHeadless
+		if filters.Sort == "" {
+			filters.Sort = order
+		}
 		if !filters.Searchable() {
 			// Nil results show the "keep typing" prompt, not "no results".
 			return searchResultsMsg{seq: seq}
@@ -88,6 +92,10 @@ func performSearch(ctx context.Context, database *db.DB, query string, showHeadl
 		if errors.Is(err, search.ErrInvalidRole) {
 			// Often a role still being typed (role:u), so a hint, not an error.
 			return searchResultsMsg{results: []searchResult{}, note: "role: needs user (or me) or assistant (or agent)", seq: seq}
+		}
+		if errors.Is(err, search.ErrInvalidSort) {
+			// Likewise a sort still being typed (sort:r).
+			return searchResultsMsg{results: []searchResult{}, note: "sort: needs recent (or relevance)", seq: seq}
 		}
 		if err != nil {
 			return errMsg{err}

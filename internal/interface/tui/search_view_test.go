@@ -178,7 +178,7 @@ func TestSearchViewStates(t *testing.T) {
 
 	results := func(query string) []searchResult {
 		t.Helper()
-		msg, ok := performSearch(context.Background(), database, query, true, 1)().(searchResultsMsg)
+		msg, ok := performSearch(context.Background(), database, query, true, "", 1)().(searchResultsMsg)
 		if !ok {
 			t.Fatalf("performSearch(%q) did not return searchResultsMsg", query)
 		}
@@ -309,7 +309,7 @@ func TestSearchUnknownRoleShowsHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = database.Close() }()
-	cmd := performSearch(context.Background(), database, "role:u parser", true, 1)
+	cmd := performSearch(context.Background(), database, "role:u parser", true, "", 1)
 	msg, ok := cmd().(searchResultsMsg)
 	if !ok {
 		t.Fatalf("performSearch(role:u) = %#v, want searchResultsMsg, not an error", cmd())
