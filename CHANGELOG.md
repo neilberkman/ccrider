@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.27.0] - 2026-12-25
+
+### Changed
+
+- **"User" no longer covers text the agent's harness added** ([#85](https://github.com/neilberkman/ccrider/pull/85)) — Claude Code stores background-task notifications, system reminders and slash-command output as user messages, and the session view headed them "User". A task notification now shows its summary, dimmed, with a subagent's result or a monitor's event under it and without the IDs, paths and token counts. Other harness text is headed "System". Markdown export labels all of these `SYSTEM` and keeps their full text
+
+### Fixed
+
+- **Blank lines at the end of a message no longer widen the gap below it** ([#85](https://github.com/neilberkman/ccrider/pull/85)) in the session view
+
 ## [1.26.0] - 2026-12-25
 
 ### Added
