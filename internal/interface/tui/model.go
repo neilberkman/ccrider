@@ -57,6 +57,7 @@ type Model struct {
 	searchCancel      context.CancelFunc // Stops the running search, if any
 	searchPending     bool               // A search for the current query is running
 	searchNote        string             // Replaces "No results found" for the current results
+	searchNewest      bool               // ctrl+r: newest first rather than best match first
 
 	// In-session search state
 	inSessionSearch         textinput.Model
@@ -429,7 +430,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ctx, cancel := context.WithCancel(context.Background())
 		m.searchCancel = cancel
 		m.searchPending = true
-		return m, performSearch(ctx, m.db, m.searchInput.Value(), m.showHeadless, m.searchSeq)
+		return m, performSearch(ctx, m.db, m.searchInput.Value(), m.showHeadless, m.searchSort(), m.searchSeq)
 
 	case searchResultsMsg:
 		// Only accept results if sequence matches current search (discard stale results)

@@ -55,6 +55,7 @@ SEARCH VIEW
   Type         Enter search query (all keys work, min 2 chars)
   Ctrl+j/k     Navigate results (or use arrow keys ↑↓)
   Enter        Open selected session
+  Ctrl+r       Newest first, or back to best match first
   Ctrl+y       Copy selected session's ID to clipboard
   esc          Back to session list
 

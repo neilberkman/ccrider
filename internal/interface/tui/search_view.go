@@ -35,6 +35,18 @@ func (m Model) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "ctrl+r":
+		// Switch between best match first and newest first, and search again
+		// right away: the query hasn't changed, so there is no typing to wait
+		// for.
+		m.searchNewest = !m.searchNewest
+		m.searchSelectedIdx = 0
+		m.searchViewOffset = 0
+		m.searchSeq++
+		m.cancelSearch()
+		seq := m.searchSeq
+		return m, func() tea.Msg { return searchPauseMsg{seq: seq} }
+
 	case "ctrl+y":
 		// Copy the selected session's id. Letters go to the query, so this is
 		// a control key; the search input leaves ctrl+y unbound.
@@ -91,6 +103,26 @@ func (m *Model) cancelSearch() {
 	}
 }
 
+// searchSort is the order ctrl+r has chosen, for a query with no sort: of
+// its own.
+func (m Model) searchSort() string {
+	if m.searchNewest {
+		return coresearch.SortRecent
+	}
+	return coresearch.SortRelevance
+}
+
+// searchListsNewest reports whether the results are newest first: a sort: in
+// the query decides, and ctrl+r otherwise.
+func (m Model) searchListsNewest() bool {
+	order := coresearch.ParseQuery(m.searchInput.Value()).Sort
+	if order == "" {
+		return m.searchNewest
+	}
+	order, err := coresearch.NormalizeSort(order)
+	return err == nil && order == coresearch.SortRecent
+}
+
 // searchChromeLines is how many lines search keeps around the results: the
 // query, the status line and the blank line under it, and a blank line and
 // the shortcut line below them.
@@ -136,6 +168,7 @@ func (m Model) viewSearch() string {
 	b.WriteString("\n")
 
 	start, end := m.searchViewOffset, m.searchViewOffset
+	newest := m.searchListsNewest()
 	var status string
 	switch {
 	case m.searchPending:
@@ -148,6 +181,8 @@ func (m Model) viewSearch() string {
 		switch {
 		case m.searchNote != "":
 			status = m.searchNote
+		case newest:
+			status = "No results found. Newest first lists only sessions with every word in one message: ctrl+r for best match first."
 		case m.showHeadless:
 			status = "No results found"
 		default:
@@ -158,8 +193,13 @@ func (m Model) viewSearch() string {
 		n := len(m.searchResults)
 		total := max(m.searchTotal, n)
 		status = fmt.Sprintf("Found %d %s", total, map[bool]string{true: "session", false: "sessions"}[total == 1])
-		if total > n {
+		switch {
+		case total > n && newest:
+			status += fmt.Sprintf(", the newest %d listed", n)
+		case total > n:
 			status += fmt.Sprintf(", the best %d listed", n)
+		case newest:
+			status += ", newest first"
 		}
 		if !m.showHeadless {
 			status += " (headless hidden)"
@@ -218,22 +258,29 @@ func (m Model) viewSearch() string {
 	if m.notice != "" {
 		b.WriteString(m.notice)
 	} else {
-		b.WriteString(searchFooter(width, len(m.searchResults) > 0))
+		b.WriteString(searchFooter(width, len(m.searchResults) > 0, newest))
 	}
 	return b.String()
 }
 
 // searchFooter is search's shortcut line, leaving out the least needed
-// shortcuts until it fits width cells.
-func searchFooter(width int, hasResults bool) string {
-	if !hasResults {
-		return "esc back"
+// shortcuts until it fits width cells. newest is whether the results are
+// newest first, so ctrl+r offers the other order.
+func searchFooter(width int, hasResults, newest bool) string {
+	order := "ctrl+r newest first"
+	if newest {
+		order = "ctrl+r best match first"
 	}
-	for _, items := range [][]string{
-		{"↑↓ move", "enter open", "ctrl+y copy ID", "esc back"},
-		{"↑↓ move", "enter open", "esc back"},
-		{"enter open", "esc back"},
-	} {
+	choices := [][]string{{order, "esc back"}, {"esc back"}}
+	if hasResults {
+		choices = [][]string{
+			{"↑↓ move", "enter open", order, "ctrl+y copy ID", "esc back"},
+			{"↑↓ move", "enter open", order, "esc back"},
+			{"enter open", order, "esc back"},
+			{"enter open", "esc back"},
+		}
+	}
+	for _, items := range choices {
 		if footer := strings.Join(items, " · "); runewidth.StringWidth(footer) <= width {
 			return footer
 		}
