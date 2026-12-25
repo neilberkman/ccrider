@@ -53,6 +53,27 @@ func ParseTaskNotification(text string) (summary, body string, ok bool) {
 	return summary, strings.Join(parts, "\n\n"), true
 }
 
+// peerMessage matches a message from another agent session: its opening tag's
+// attributes, the message, and after it a note telling the agent how far to
+// trust it.
+var peerMessage = regexp.MustCompile(`(?s)^Another Claude session sent a message:\s*<(?:cross-session|agent)-message([^>]*)>(.*)</(?:cross-session|agent)-message>`)
+
+var peerName = regexp.MustCompile(`\bfrom-name="([^"]+)"`)
+
+// ParsePeerMessage reads the message Claude Code adds to a conversation when
+// another session, or an agent working for this one, sends it a message. from
+// is the sender's name, empty when it has none. ok is false for other text.
+func ParsePeerMessage(text string) (from, body string, ok bool) {
+	m := peerMessage.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return "", "", false
+	}
+	if name := peerName.FindStringSubmatch(m[1]); name != nil {
+		from = strings.Join(strings.Fields(name[1]), " ")
+	}
+	return from, strings.TrimSpace(m[2]), true
+}
+
 // cutElement takes the element <tag>…</tag> out of text, up to its last
 // closing tag, and returns the text without it and the element's content.
 func cutElement(text, tag string) (rest, content string) {

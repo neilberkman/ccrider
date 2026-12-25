@@ -94,6 +94,13 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 		if summary, body, ok := session.ParseTaskNotification(content); ok && msg.Injected {
 			lines := strings.Split(wrapText(summary, max(width-lipgloss.Width(when)-2, 20)), "\n")
 			style, label, more, content = timestampStyle, lines[0], lines[1:], body
+		} else if from, body, ok := session.ParsePeerMessage(content); ok && msg.Injected {
+			// A message from another session: who sent it, then what it says.
+			if from == "" {
+				from = "another agent"
+			}
+			label = runewidth.Truncate("Message from "+from, max(width-lipgloss.Width(when)-2, 20), "…")
+			content = body
 		}
 		gap := max(width-lipgloss.Width(label)-lipgloss.Width(when), 1)
 		b.WriteString(style.Render(label) + strings.Repeat(" ", gap) + timestampStyle.Render(when) + "\n")

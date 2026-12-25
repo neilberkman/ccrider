@@ -23,6 +23,10 @@ var injectedUserMessagePatterns = []string{
 	"<task-notification>%", // background task results
 	"<system-reminder>%",
 	"<cross-session-message%",
+	"Another Claude session sent a message:%",
+	"# /loop — %",        // the /loop skill's instructions
+	"[Image: source:%",   // where an attached image came from
+	"[Image: original %", // an attached image's size
 	"<recommended_plugins>%",
 	"<turn_aborted>%",
 	"<subagent_notification>%",
