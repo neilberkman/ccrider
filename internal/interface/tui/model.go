@@ -129,6 +129,9 @@ type sessionDetail struct {
 	Messages  []messageItem
 	LastCwd   string // Last working directory from messages
 	UpdatedAt string // When session was last active
+
+	showTools bool   // t: show tool output whole
+	searching string // the in-session query; tool output holding it shows whole
 }
 
 type messageItem struct {
@@ -136,6 +139,9 @@ type messageItem struct {
 	Content   string
 	Timestamp string
 	Injected  bool // a user-role message the user did not write
+	// ToolOutput marks a tool's output, cut to its first lines unless Open.
+	ToolOutput bool
+	Open       bool
 }
 
 type searchResult struct {

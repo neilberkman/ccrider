@@ -69,6 +69,7 @@ Browse your sessions with a polished terminal UI:
 - **Enter** to view full conversation
 - **o** to open session in new terminal tab (auto-detects Ghostty, iTerm, Terminal.app)
 - **/** to search across all messages
+- **t** in a conversation to show tool output whole; it starts cut to a few lines, with JSON laid out as fields
 - **p** to toggle project filter (show only current directory)
 - **?** for help
 

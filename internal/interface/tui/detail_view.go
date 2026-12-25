@@ -33,9 +33,92 @@ type renderResult struct {
 	// headerLines is how many lines of content come before the first
 	// message.
 	headerLines int
+	// messageLines is the line each message starts on.
+	messageLines []int
+}
+
+// toolPreviewLines is how much of a tool's output shows until it is opened.
+const toolPreviewLines = 3
+
+// toolOpen reports whether a tool's output shows whole: t opens them all, and
+// a search inside the session opens the ones it matches.
+func (d sessionDetail) toolOpen(msg messageItem) bool {
+	return d.showTools || msg.Open ||
+		(d.searching != "" && strings.Contains(strings.ToLower(msg.Content), strings.ToLower(d.searching)))
+}
+
+// wrapToolOutput wraps a tool's output to width cells, keeping each line's
+// indent and setting its continuation lines two further in.
+func wrapToolOutput(text string, width int) []string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n") {
+		body := strings.TrimLeft(line, " ")
+		indent := min(len(line)-len(body), width/2)
+		for i, part := range strings.Split(wrapText(body, max(width-indent-2, 10)), "\n") {
+			pad := indent
+			if i > 0 {
+				pad += 2
+			}
+			out = append(out, strings.TrimRight(strings.Repeat(" ", pad)+part, " "))
+		}
+	}
+	return out
+}
+
+// toggleTools opens or closes every tool's output, keeping the message at the
+// top of the screen where it is.
+func (m *Model) toggleTools() {
+	if m.currentSession == nil {
+		return
+	}
+	render := func() renderResult {
+		return renderConversation(*m.currentSession, "", nil, -1, m.width, nil)
+	}
+	top, offset := -1, m.viewport.YOffset
+	for i, line := range render().messageLines {
+		if line > m.viewport.YOffset {
+			break
+		}
+		top, offset = i, m.viewport.YOffset-line
+	}
+	m.currentSession.showTools = !m.currentSession.showTools
+	for i := range m.currentSession.Messages {
+		m.currentSession.Messages[i].Open = false
+	}
+	result := render()
+	m.viewport.SetContent(result.content)
+	if top < 0 {
+		m.viewport.SetYOffset(offset)
+		return
+	}
+	// Closing may leave the message shorter than how far into it we were.
+	end := strings.Count(result.content, "\n")
+	if top+1 < len(result.messageLines) {
+		end = result.messageLines[top+1]
+	}
+	m.viewport.SetYOffset(min(result.messageLines[top]+offset, end-1))
+}
+
+// keepMatchedToolsOpen leaves the tool output a search opened open once the
+// search ends, so the text being read stays put.
+func (m *Model) keepMatchedToolsOpen() {
+	query := m.inSessionSearch.Value()
+	if query == "" || m.currentSession == nil {
+		return
+	}
+	detail := *m.currentSession
+	detail.searching = query
+	for i, msg := range detail.Messages {
+		if msg.ToolOutput && detail.toolOpen(msg) {
+			m.currentSession.Messages[i].Open = true
+		}
+	}
 }
 
 func renderConversation(detail sessionDetail, query string, matches []int, currentMatchIdx int, width int, matchOccurrences []matchOccurrenceInfo) renderResult {
+	if query != "" {
+		detail.searching = query
+	}
 	// Render everything with yellow highlighting first
 	var b strings.Builder
 
@@ -59,11 +142,17 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 	}
 	b.WriteString(timestampStyle.Render(runewidth.Truncate(strings.Join(meta, " · "), max(width, 20), "…")) + "\n\n")
 	headerLines := 3
+	lineCount := headerLines
+	messageLines := make([]int, 0, len(detail.Messages))
+	written := b.Len()
 
 	// Each message: its role and age on one line, then its text indented by
 	// two columns and wrapped to the width, then a blank line.
 	wrapWidth := max(width-2, 20)
 	for _, msg := range detail.Messages {
+		lineCount += strings.Count(b.String()[written:], "\n")
+		written = b.Len()
+		messageLines = append(messageLines, lineCount)
 		var style lipgloss.Style
 		var label string
 
@@ -84,6 +173,10 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 		if msg.Injected {
 			style = systemStyle
 			label = "System"
+		}
+		if msg.ToolOutput {
+			style = timestampStyle
+			label = "Tool result"
 		}
 
 		when := formatTime(msg.Timestamp)
@@ -111,6 +204,21 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 			b.WriteString("\n")
 			continue
 		}
+		if msg.ToolOutput {
+			lines := wrapToolOutput(content, wrapWidth)
+			hidden := len(lines) - toolPreviewLines
+			if hidden < 2 || detail.toolOpen(msg) {
+				hidden = 0
+			}
+			for _, line := range lines[:len(lines)-hidden] {
+				b.WriteString("  " + line + "\n")
+			}
+			if hidden > 0 {
+				b.WriteString("  " + timestampStyle.Render(fmt.Sprintf("… %d more lines · t to show", hidden)) + "\n")
+			}
+			b.WriteString("\n")
+			continue
+		}
 		// Words longer than the line, such as paths and URLs, are broken
 		// too, so no line runs past the width.
 		for _, line := range strings.Split(wrapText(content, wrapWidth), "\n") {
@@ -123,7 +231,7 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 
 	// If no query, return base content
 	if query == "" {
-		return renderResult{content: baseContent, headerLines: headerLines}
+		return renderResult{content: baseContent, headerLines: headerLines, messageLines: messageLines}
 	}
 
 	// Split into lines and highlight
@@ -150,8 +258,9 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 	}
 
 	return renderResult{
-		content:     result.String(),
-		headerLines: headerLines,
+		content:      result.String(),
+		headerLines:  headerLines,
+		messageLines: messageLines,
 	}
 }
 
@@ -162,6 +271,7 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.inSessionNavigationMode {
 			switch msg.String() {
 			case "esc":
+				m.keepMatchedToolsOpen()
 				m.inSessionSearchMode = false
 				m.inSessionNavigationMode = false
 				m.inSessionSearch.SetValue("")
@@ -222,6 +332,7 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// NOT in navigation mode - typing in search box
 			switch msg.String() {
 			case "esc":
+				m.keepMatchedToolsOpen()
 				m.inSessionSearchMode = false
 				m.inSessionSearch.SetValue("")
 				m.inSessionMatches = nil
@@ -397,6 +508,10 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "t":
+		m.toggleTools()
+		return m, nil
+
 	case "ctrl+f", "/":
 		m.inSessionSearchMode = true
 		m.inSessionSearch.Focus()
@@ -496,7 +611,9 @@ func findMatchesInRenderedContent(detail sessionDetail, query string, width int)
 		return nil
 	}
 
-	// Render full content WITHOUT search highlighting first
+	// Render full content WITHOUT search highlighting first, but with the
+	// tool output the query opens
+	detail.searching = query
 	result := renderConversation(detail, "", nil, -1, width, nil)
 
 	// Split into lines

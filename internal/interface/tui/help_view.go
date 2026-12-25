@@ -43,6 +43,7 @@ SESSION DETAIL VIEW
   o            Open session in new terminal window
   c            Copy resume command to clipboard
   y            Copy session ID to clipboard
+  t            Show/hide the rest of tool output
   /            Search within session
   j/k          Scroll line by line
   d/u          Scroll half page
