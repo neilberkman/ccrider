@@ -9,14 +9,20 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 	"github.com/muesli/reflow/wordwrap"
+	"github.com/muesli/reflow/wrap"
 	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/internal/core/session"
 	"github.com/neilberkman/ccrider/internal/core/terminal"
 )
 
+// detailChromeLines is how many lines the session view keeps below the
+// conversation: the shortcut line, or the search box and its hint.
+const detailChromeLines = 2
+
 func createViewport(detail sessionDetail, width, height int) viewport.Model {
-	vp := viewport.New(width, height-3)
+	vp := viewport.New(width, height-detailChromeLines)
 	result := renderConversation(detail, "", nil, -1, width, nil)
 	vp.SetContent(result.content)
 	return vp
@@ -24,19 +30,39 @@ func createViewport(detail sessionDetail, width, height int) viewport.Model {
 
 type renderResult struct {
 	content string
+	// headerLines is how many lines of content come before the first
+	// message.
+	headerLines int
 }
 
 func renderConversation(detail sessionDetail, query string, matches []int, currentMatchIdx int, width int, matchOccurrences []matchOccurrenceInfo) renderResult {
 	// Render everything with yellow highlighting first
 	var b strings.Builder
 
-	// Header
-	b.WriteString(titleStyle.Render("Session: "+detail.Session.Summary) + "\n")
-	fmt.Fprintf(&b, "Project: %s\n", detail.Session.Project)
-	fmt.Fprintf(&b, "Messages: %d\n", detail.Session.MessageCount)
-	b.WriteString(strings.Repeat("─", width) + "\n\n")
+	// Header: the summary on one line, then the provider, project, message
+	// count and when the session was last active.
+	title := detail.Session.Summary
+	if title == "" {
+		title = detail.Session.ID
+	}
+	b.WriteString(titleStyle.Render(runewidth.Truncate(strings.Join(strings.Fields(title), " "), max(width, 20), "…")) + "\n")
+	var meta []string
+	if detail.Session.Provider != "" {
+		meta = append(meta, detail.Session.Provider)
+	}
+	if detail.Session.Project != "" {
+		meta = append(meta, detail.Session.Project)
+	}
+	meta = append(meta, fmt.Sprintf("%d messages", detail.Session.MessageCount))
+	if detail.Session.UpdatedAt != "" {
+		meta = append(meta, "updated "+formatTime(detail.Session.UpdatedAt))
+	}
+	b.WriteString(timestampStyle.Render(runewidth.Truncate(strings.Join(meta, " · "), max(width, 20), "…")) + "\n\n")
+	headerLines := 3
 
-	// Messages - render WITHOUT highlighting first
+	// Each message: its role and age on one line, then its text indented by
+	// two columns and wrapped to the width, then a blank line.
+	wrapWidth := max(width-2, 20)
 	for _, msg := range detail.Messages {
 		var style lipgloss.Style
 		var label string
@@ -44,43 +70,34 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 		switch msg.Type {
 		case "user":
 			style = userStyle
-			label = "USER"
+			label = "User"
 		case "assistant":
 			style = assistantStyle
-			label = "ASSISTANT"
+			label = "Assistant"
 		case "system":
 			style = systemStyle
-			label = "SYSTEM"
+			label = "System"
 		default:
-			style = lipgloss.NewStyle()
-			label = strings.ToUpper(msg.Type)
+			style = lipgloss.NewStyle().Bold(true)
+			label = msg.Type
 		}
 
-		// Render message header
-		b.WriteString(style.Render(fmt.Sprintf("▸ %s", label)))
-		b.WriteString(" ")
-		b.WriteString(timestampStyle.Render(formatTime(msg.Timestamp)))
+		when := formatTime(msg.Timestamp)
+		gap := max(width-lipgloss.Width(label)-lipgloss.Width(when), 1)
+		b.WriteString(style.Render(label) + strings.Repeat(" ", gap) + timestampStyle.Render(when) + "\n")
+		// Words longer than the line, such as paths and URLs, are broken
+		// too, so no line runs past the width.
+		for _, line := range strings.Split(wrapText(msg.Content, wrapWidth), "\n") {
+			b.WriteString("  " + line + "\n")
+		}
 		b.WriteString("\n")
-
-		// Word wrap content
-		content := msg.Content
-		wrapWidth := width - 10
-		if wrapWidth < 40 {
-			wrapWidth = 40
-		}
-		wrappedContent := wordwrap.String(content, wrapWidth)
-
-		// Add content without highlighting yet
-		b.WriteString(wrappedContent)
-		b.WriteString("\n\n")
-		b.WriteString(strings.Repeat("─", width) + "\n\n")
 	}
 
 	baseContent := b.String()
 
 	// If no query, return base content
 	if query == "" {
-		return renderResult{content: baseContent}
+		return renderResult{content: baseContent, headerLines: headerLines}
 	}
 
 	// Split into lines and highlight
@@ -107,7 +124,8 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 	}
 
 	return renderResult{
-		content: result.String(),
+		content:     result.String(),
+		headerLines: headerLines,
 	}
 }
 
@@ -462,12 +480,9 @@ func findMatchesInRenderedContent(detail sessionDetail, query string, width int)
 	var matchOccurrences []matchOccurrenceInfo
 	queryLower := strings.ToLower(query)
 
-	// Header is lines 0-4 (title, project, messages, separator, blank line)
-	// Skip header lines - only include matches in message content (line 5+)
-	const headerLines = 5
-
+	// Only matches in the messages count, not in the header.
 	for lineNum, line := range lines {
-		if lineNum < headerLines {
+		if lineNum < result.headerLines {
 			continue
 		}
 
@@ -756,24 +771,74 @@ func (m Model) viewDetail() string {
 			searchBox += "\nEnter: navigate mode | ↑↓: scroll | esc: exit"
 		}
 		content += searchBox
+	} else if m.notice != "" {
+		content += "\n" + m.notice
 	} else {
-		footer := fmt.Sprintf("\n%3.f%%", m.viewport.ScrollPercent()*100)
-		provider := m.currentSession.Session.Provider
-		resumeHints := ""
-		if session.ResumeUnavailableReason(provider) == "" {
-			resumeHints = " | r: resume"
-			if session.SupportsFork(provider) {
-				resumeHints += " | f: fork"
-			}
-			resumeHints += " | o: open in new terminal | c: copy"
-		}
-		if m.notice != "" {
-			footer += "\n\n" + m.notice
-		} else {
-			footer += "\n\ne: export" + resumeHints + " | y: copy ID | /: search | j/k: scroll | esc/q: back"
-		}
-		content += footer
+		content += "\n" + detailFooter(m.currentSession.Session.Provider, m.viewport.ScrollPercent(), m.width)
 	}
 
 	return content
+}
+
+// detailFooter is the session view's shortcut line with the scroll position
+// at its right end, leaving out the least needed shortcuts until it fits.
+func detailFooter(provider string, scrolled float64, width int) string {
+	percent := fmt.Sprintf("%3.f%%", scrolled*100)
+	items := []string{"e export"}
+	if session.ResumeUnavailableReason(provider) == "" {
+		items = append(items, "r resume")
+		if session.SupportsFork(provider) {
+			items = append(items, "f fork")
+		}
+		items = append(items, "o open", "c copy")
+	}
+	items = append(items, "y copy ID", "/ search", "esc back")
+	room := width - lipgloss.Width(percent) - 1
+	for _, drop := range []string{"c copy", "o open", "f fork", "y copy ID", "e export", ""} {
+		hints := strings.Join(items, " · ")
+		if drop == "" || lipgloss.Width(hints) <= room {
+			return hints + strings.Repeat(" ", max(room-lipgloss.Width(hints), 0)+1) + percent
+		}
+		for i, item := range items {
+			if item == drop {
+				items = append(items[:i], items[i+1:]...)
+				break
+			}
+		}
+	}
+	return strings.Join(items, " · ") + " " + percent
+}
+
+// refreshDetail renders the open session again at the current width,
+// keeping an in-session search's matches and the reading position.
+func (m *Model) refreshDetail() {
+	if m.currentSession == nil || m.viewport.Height <= 0 {
+		return
+	}
+	scrolled := m.viewport.ScrollPercent()
+	query := ""
+	if m.inSessionSearchMode {
+		query = m.inSessionSearch.Value()
+	}
+	if query != "" {
+		m.matchOccurrences = findMatchesInRenderedContent(*m.currentSession, query, m.width)
+		if m.inSessionMatchIdx >= len(m.matchOccurrences) {
+			m.inSessionMatchIdx = len(m.matchOccurrences) - 1
+		}
+	}
+	result := renderConversation(*m.currentSession, query, m.inSessionMatches, m.inSessionMatchIdx, m.width, m.matchOccurrences)
+	m.viewport.SetContent(result.content)
+	if lines := strings.Count(result.content, "\n") + 1; lines > m.viewport.Height {
+		m.viewport.SetYOffset(int(scrolled * float64(lines-m.viewport.Height)))
+	}
+}
+
+// wrapText wraps text at spaces to width cells, then breaks any word still
+// longer than a line.
+func wrapText(text string, width int) string {
+	w := wordwrap.NewWriter(width)
+	w.Breakpoints = nil
+	_, _ = w.Write([]byte(text))
+	_ = w.Close()
+	return wrap.String(w.String(), width)
 }

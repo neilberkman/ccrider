@@ -259,10 +259,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.list.SetSize(m.width, m.height-1)
 		}
 
-		// Update viewport dimensions if it's been created
+		// Update viewport dimensions if it's been created, and reflow the
+		// open session to the new width.
 		if m.viewport.Height > 0 {
 			m.viewport.Width = m.width
-			m.viewport.Height = m.height - 3
+			m.viewport.Height = m.height - detailChromeLines
+			m.refreshDetail()
 		}
 
 		return m, nil

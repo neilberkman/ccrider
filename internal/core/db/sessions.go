@@ -335,12 +335,13 @@ func (db *DB) GetSessionDetail(sessionID string) (*SessionDetail, error) {
 		return nil, err
 	}
 
-	// First get the session metadata
+	// First get the session metadata. The summary falls back as in the
+	// session list, so a session has the same title in both.
 	query := `
 		SELECT
-			session_id,
-			COALESCE(summary, ''),
-			project_path,
+			s.session_id,
+			COALESCE(` + SummaryExpr + `, ''),
+			s.project_path,
 			(SELECT COUNT(*) FROM messages WHERE session_id = s.id) as message_count,
 			COALESCE(
 				(SELECT cwd FROM messages
@@ -351,11 +352,12 @@ func (db *DB) GetSessionDetail(sessionID string) (*SessionDetail, error) {
 				 ORDER BY sequence DESC LIMIT 1),
 				s.project_path
 			) as last_cwd,
-			updated_at,
+			s.updated_at,
 			COALESCE(s.provider, 'claude') as provider,
 			COALESCE(s.resume_via, '') as resume_via
 		FROM sessions s
-		WHERE session_id = ?
+		LEFT JOIN session_summaries ss ON s.id = ss.session_id
+		WHERE s.session_id = ?
 	`
 
 	var detail SessionDetail
