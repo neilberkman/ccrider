@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/neilberkman/ccrider/internal/core/db"
+	"github.com/neilberkman/ccrider/internal/core/session"
 )
 
 // GenerateMarkdown produces a complete markdown export of a session.
@@ -19,9 +20,10 @@ func GenerateMarkdown(database *db.DB, sessionID string) (string, error) {
 
 	var b strings.Builder
 
-	// Header
+	// Header: the title on one line, since a session without a stored
+	// summary is titled by its first prompt.
 	b.WriteString("# ")
-	b.WriteString(detail.Summary)
+	b.WriteString(session.DisplayLine(detail.Summary, 200))
 	b.WriteString("\n\n")
 
 	// Metadata

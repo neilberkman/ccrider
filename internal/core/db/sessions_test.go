@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -381,5 +382,32 @@ func TestSummaryFallbackSkipsCommandsAndUsesAssistant(t *testing.T) {
 		if got != title {
 			t.Errorf("%s: title = %q, want %q", id, got, title)
 		}
+	}
+}
+
+// A session's detail has the same title as its row in the session list: with
+// no stored summary, its first prompt.
+func TestGetSessionDetailSummaryFallsBackToFirstPrompt(t *testing.T) {
+	database, err := New(filepath.Join(t.TempDir(), "detail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	res, err := database.Exec(`INSERT INTO sessions (session_id, project_path, summary, created_at, updated_at)
+		VALUES ('untitled', '/p', '', datetime('now'), datetime('now'))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, _ := res.LastInsertId()
+	if _, err := database.Exec(`INSERT INTO messages (uuid, session_id, type, sender, text_content, timestamp, sequence)
+		VALUES ('m1', ?, 'user', 'human', 'Plan the migration', datetime('now'), 1)`, row); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := database.GetSessionDetail("untitled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Summary != "Plan the migration" {
+		t.Errorf("Summary = %q, want the first prompt", detail.Summary)
 	}
 }

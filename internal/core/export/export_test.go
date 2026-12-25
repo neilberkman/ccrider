@@ -3,6 +3,7 @@ package export
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/neilberkman/ccrider/internal/core/db"
@@ -202,4 +203,30 @@ func searchString(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// A session without a stored summary is titled by its first prompt, and the
+// heading stays on one line however long the prompt is.
+func TestGenerateMarkdownTitlesBySummaryFallback(t *testing.T) {
+	database := setupTestDB(t)
+	if _, err := database.Exec(`
+		INSERT INTO sessions (session_id, summary, project_path, cwd, created_at, updated_at)
+		VALUES ('untitled', '', '/p', '/p', '2026-01-15 10:00:00', '2026-01-15 11:00:00')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`
+		INSERT INTO messages (session_id, uuid, type, sender, text_content, timestamp, sequence)
+		VALUES ((SELECT id FROM sessions WHERE session_id = 'untitled'), 'u-1', 'user', 'human', ?, '2026-01-15 10:00:00', 1)
+	`, "Plan the migration\n\nIt has two phases.\nFirst the schema."); err != nil {
+		t.Fatal(err)
+	}
+	content, err := GenerateMarkdown(database, "untitled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := content[:strings.Index(content, "\n")]
+	if first != "# Plan the migration It has two phases. First the schema." {
+		t.Errorf("heading = %q", first)
+	}
 }
