@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
-	"github.com/muesli/reflow/wordwrap"
 	"github.com/muesli/reflow/wrap"
 	"github.com/neilberkman/ccrider/internal/core/config"
 	"github.com/neilberkman/ccrider/internal/core/session"
@@ -862,9 +862,64 @@ func (m *Model) refreshDetail() {
 // wrapText wraps text at spaces to width cells, then breaks any word still
 // longer than a line.
 func wrapText(text string, width int) string {
-	w := wordwrap.NewWriter(width)
-	w.Breakpoints = nil
-	_, _ = w.Write([]byte(text))
-	_ = w.Close()
-	return wrap.String(w.String(), width)
+	return wrap.String(wrapWords(text, width), width)
+}
+
+// wrapWords wraps text at spaces to width cells, leaving words longer than a
+// line whole. It gives the same result as reflow's wordwrap without
+// breakpoints, which measures the whole word again at every character: a
+// session with a few long words, such as minified JSON, took it 25 seconds.
+func wrapWords(text string, width int) string {
+	var out, word, space strings.Builder
+	lineWidth, wordWidth := 0, 0
+	escape := false
+	endWord := func() {
+		if word.Len() == 0 {
+			return
+		}
+		out.WriteString(space.String())
+		out.WriteString(word.String())
+		lineWidth += space.Len() + wordWidth
+		space.Reset()
+		word.Reset()
+		wordWidth = 0
+	}
+	newLine := func() {
+		out.WriteByte('\n')
+		lineWidth = 0
+		space.Reset()
+	}
+	for _, c := range text {
+		switch {
+		case c == '\x1b':
+			// An ANSI escape sequence, up to its final letter, has no width.
+			word.WriteRune(c)
+			escape = true
+		case escape:
+			word.WriteRune(c)
+			if (c >= '@' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+				escape = false
+			}
+		case c == '\n':
+			if word.Len() == 0 && lineWidth+space.Len() <= width {
+				out.WriteString(space.String())
+			}
+			if word.Len() == 0 {
+				space.Reset()
+			}
+			endWord()
+			newLine()
+		case unicode.IsSpace(c):
+			endWord()
+			space.WriteRune(c)
+		default:
+			word.WriteRune(c)
+			wordWidth += runewidth.RuneWidth(c)
+			if lineWidth+space.Len()+wordWidth > width && wordWidth < width {
+				newLine()
+			}
+		}
+	}
+	endWord()
+	return out.String()
 }
