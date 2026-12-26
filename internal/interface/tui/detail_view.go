@@ -221,8 +221,25 @@ func renderConversation(detail sessionDetail, query string, matches []int, curre
 		}
 		// Words longer than the line, such as paths and URLs, are broken
 		// too, so no line runs past the width.
-		for _, line := range strings.Split(wrapText(content, wrapWidth), "\n") {
-			b.WriteString("  " + line + "\n")
+		for _, block := range splitCodeBlocks(content) {
+			if !block.code {
+				for _, line := range strings.Split(wrapText(block.text, wrapWidth), "\n") {
+					b.WriteString("  " + line + "\n")
+				}
+				continue
+			}
+			// Code keeps its spacing and breaks only at the edge. The bar has
+			// no colour during a search, whose highlighting reads the text
+			// with its colour codes.
+			bar := codeBar
+			if detail.searching == "" {
+				bar = timestampStyle.Render(codeBar)
+			}
+			code := strings.ReplaceAll(block.text, "\t", "    ")
+			indent := min(block.indent, wrapWidth/3)
+			for _, line := range strings.Split(wrap.String(code, max(wrapWidth-indent-lipgloss.Width(codeBar)-1, 10)), "\n") {
+				b.WriteString(strings.TrimRight("  "+strings.Repeat(" ", indent)+bar+" "+line, " ") + "\n")
+			}
 		}
 		b.WriteString("\n")
 	}
@@ -974,6 +991,69 @@ func (m *Model) refreshDetail() {
 	if lines := strings.Count(result.content, "\n") + 1; lines > m.viewport.Height {
 		m.viewport.SetYOffset(int(scrolled * float64(lines-m.viewport.Height)))
 	}
+}
+
+// codeBar runs down the side of a code block.
+const codeBar = "▏"
+
+// textBlock is a stretch of a message: code from a fenced block, or the text
+// around it.
+type textBlock struct {
+	text   string
+	code   bool
+	indent int // how far in a code block's fence was, as in a list
+}
+
+// splitCodeBlocks splits Markdown text at its fenced code blocks, leaving out
+// the fence lines. Code loses its fence's own indent, kept in indent. A fence
+// that is never closed runs to the end, as Markdown has it, and an empty
+// block is dropped.
+func splitCodeBlocks(text string) []textBlock {
+	var blocks []textBlock
+	var lines []string
+	fence, indent := "", 0
+	flush := func(code bool) {
+		if joined := strings.Join(lines, "\n"); len(lines) > 0 && (!code || strings.TrimSpace(joined) != "") {
+			block := textBlock{text: joined, code: code}
+			if code {
+				block.indent = indent
+			}
+			blocks = append(blocks, block)
+		}
+		lines = nil
+	}
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		marker := fenceMarker(trimmed)
+		switch {
+		case fence == "" && marker != "" && (marker[0] == '~' || !strings.Contains(trimmed[len(marker):], "`")):
+			flush(false)
+			fence, indent = marker, len(line)-len(strings.TrimLeft(line, " "))
+		case fence != "" && marker == trimmed && strings.HasPrefix(marker, fence):
+			flush(true)
+			fence = ""
+		case fence != "":
+			lead := len(line) - len(strings.TrimLeft(line, " "))
+			lines = append(lines, line[min(lead, indent):])
+		default:
+			lines = append(lines, line)
+		}
+	}
+	flush(fence != "")
+	return blocks
+}
+
+// fenceMarker returns the run of three or more backticks or tildes that line
+// starts with, or "".
+func fenceMarker(line string) string {
+	if line == "" || (line[0] != '`' && line[0] != '~') {
+		return ""
+	}
+	marker := line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
+	if len(marker) < 3 {
+		return ""
+	}
+	return marker
 }
 
 // wrapText wraps text at spaces to width cells, then breaks any word still
