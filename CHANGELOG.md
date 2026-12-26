@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.29.0] - 2026-12-26
+
+### Changed
+
+- **Tool output is laid out for reading and cut short** ([#88](https://github.com/neilberkman/ccrider/pull/88)) — the session view printed it whole under "System", often a screenful of raw JSON. It is now headed "Tool result" and shows its first three lines, and `t` shows or hides the rest. JSON is laid out with a field per line, nested values indented, strings decoded with their line breaks, and empty fields left out. A search inside the session still finds hidden output and opens what it matches. Markdown export labels it `TOOL RESULT` and keeps the raw text
+
 ## [1.28.0] - 2026-12-25
 
 ### Changed
