@@ -122,13 +122,16 @@ type SessionSummary struct {
 
 // SessionMessagesResponse represents the response from get_session_messages
 type SessionMessagesResponse struct {
+	Stale            string          `json:"stale_warning,omitempty"` // Set when the data may be out of date
 	SessionID        string          `json:"session_id"`
 	ResumeCommand    string          `json:"resume_command"`
 	Live             bool            `json:"live,omitempty"`
 	LiveTTY          string          `json:"live_tty,omitempty"`
 	TotalCount       int             `json:"total_count"`
-	ReturnedFrom     int             `json:"returned_from"` // First sequence in response
-	ReturnedTo       int             `json:"returned_to"`   // Last sequence in response
+	ReturnedFrom     int             `json:"returned_from"`   // First sequence in response
+	ReturnedTo       int             `json:"returned_to"`     // Last sequence in response
+	MessagesBefore   int             `json:"messages_before"` // Messages in the session before the first returned
+	MessagesAfter    int             `json:"messages_after"`  // Messages in the session after the last returned
 	Messages         []MessageDetail `json:"messages"`
 	Truncated        bool            `json:"truncated,omitempty"`         // True if response was truncated
 	TruncatedMessage string          `json:"truncated_message,omitempty"` // Explanation when truncated
@@ -215,7 +218,7 @@ func StartServer(dbPath, version string) error {
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithDescription("Search coding agent sessions for a query string across all message content. Can search current session only, exclude current session, or search all sessions. Supports date, project, and provider filtering.\n\nResults are ranked by relevance. Any of the query's words can match, so describe what you are looking for in several words: the distinctive ones count most, and common English words such as the or what are ignored. A \"quoted phrase\" must match as written. Among sessions that match about equally well, recent ones rank first. sort: \"recent\" instead lists sessions with every word in one message, newest first.\n\nTO FIND EARLIER CONTEXT IN YOUR CURRENT SESSION (disappeared due to context compaction): Use anchor_phrase with a unique phrase you just said or saw - this identifies your session. Then query searches only within that session. The server syncs its database in the background, and an anchor_phrase search that finds nothing waits for a fresh sync and retries, so even messages from moments ago are searchable."),
+		mcp.WithDescription("Search coding agent sessions for a query string across all message content. Can search current session only, exclude current session, or search all sessions. Supports date, project, and provider filtering.\n\nResults are ranked by relevance. Any of the query's words can match, so describe what you are looking for in several words: the distinctive ones count most, and common English words such as the or what are ignored. A \"quoted phrase\" must match as written. Among sessions that match about equally well, recent ones rank first. sort: \"recent\" instead lists sessions with every word in one message, newest first.\n\nTO FIND EARLIER CONTEXT IN YOUR CURRENT SESSION (disappeared due to context compaction): Use anchor_phrase with a unique phrase you just said or saw - this identifies your session. Then query searches only within that session. Every search syncs all sessions first, so even messages from moments ago are searchable; a stale_warning in the result means the sync did not finish in time."),
 		mcp.WithString("query",
 			mcp.Required(),
 			mcp.Description("Words or \"quoted phrases\" to find in message content")),
@@ -266,7 +269,7 @@ func StartServer(dbPath, version string) error {
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithDescription("Get messages from a coding agent session. Use last_n for tail (e.g., 'where were we'), around_sequence for context around a search match, or neither for full transcript."),
+		mcp.WithDescription("Get messages from a coding agent session. Use last_n for tail (e.g., 'where were we'), around_sequence for context around a search match, or neither for full transcript. The session is read from disk on every call, so the result is current. messages_before and messages_after say how many messages the session has outside the ones returned; sequence numbers have gaps, so use those counts, not the numbers, to tell whether there is more."),
 		mcp.WithString("session_id",
 			mcp.Required(),
 			mcp.Description("Session ID to retrieve messages from. Full provider IDs (e.g. codex rollout-<timestamp>-<uuid>) and bare UUIDs both work; a bare UUID is resolved against full IDs that end with it")),
@@ -275,7 +278,7 @@ func StartServer(dbPath, version string) error {
 		mcp.WithNumber("around_sequence",
 			mcp.Description("Return messages around this sequence number (use with search results that include sequence)")),
 		mcp.WithNumber("context_size",
-			mcp.Description("Messages before/after around_sequence (default: 10)")),
+			mcp.Description("How many messages before and after around_sequence (default: 10)")),
 	)
 	s.AddTool(messagesTool, makeGetSessionMessagesHandler(database, liveCache, syncer))
 
@@ -313,14 +316,10 @@ const (
 	// sync between them; the lease keeps it to one pass per interval however
 	// many servers run.
 	backgroundSyncInterval = 30 * time.Second
-	// toolFreshness is how old the newest sync pass may be when a tool reads
-	// the database without waiting. It matches the background interval, so
-	// tools normally find a recent enough pass and do not wait at all.
-	toolFreshness = backgroundSyncInterval
-	// toolSyncWait is how long a tool waits for a recent enough pass before
-	// it serves what is already imported. It stays well under the shortest
+	// toolSyncWait is how long a tool waits for its sync before it serves
+	// what is already imported, with a warning. It stays under the shortest
 	// known client tool timeout (Copilot CLI's 30 s).
-	toolSyncWait = 10 * time.Second
+	toolSyncWait = 20 * time.Second
 )
 
 // newServerSyncer returns the background syncer the server's tools share.
@@ -335,13 +334,46 @@ func newServerSyncer(database *db.DB) *importer.Syncer {
 	})
 }
 
-// refreshBeforeRead waits, at most toolSyncWait, for a sync pass recent
-// enough for a tool to read. A slower pass keeps running in the background
-// while the tool serves what is already imported.
-func refreshBeforeRead(ctx context.Context, syncer *importer.Syncer) {
-	if !syncer.Refresh(ctx, time.Now().Add(-toolFreshness), toolSyncWait) && ctx.Err() == nil {
-		fmt.Fprintf(os.Stderr, "WARN: session sync still running; serving data imported so far\n")
+// refreshBeforeRead syncs every source and waits for it, so a tool reads
+// everything written before it was called: only a pass that started after the
+// call counts, though concurrent calls share one. When that takes longer than
+// toolSyncWait it returns a warning for the tool to pass on, and the pass keeps
+// running in the background; otherwise it returns "".
+func refreshBeforeRead(ctx context.Context, syncer *importer.Syncer) string {
+	return refreshWithin(ctx, syncer, toolSyncWait)
+}
+
+func refreshWithin(ctx context.Context, syncer *importer.Syncer, wait time.Duration) string {
+	now := time.Now()
+	if syncer.Refresh(ctx, now, wait) || ctx.Err() != nil {
+		return ""
 	}
+	fmt.Fprintf(os.Stderr, "WARN: session sync still running; serving data imported so far\n")
+	age := "No sync has finished yet"
+	if last := syncer.LastPass(); !last.IsZero() {
+		age = fmt.Sprintf("The last complete sync started %s ago", time.Since(last).Round(time.Second))
+	}
+	return "MAY BE OUT OF DATE: the sync for this call is still running, so recent messages or sessions may be missing. " + age + ". Call again for current data."
+}
+
+// refreshSession brings the session a tool is about to read up to date from
+// its own file. A session that isn't stored yet, or has no file of its own,
+// takes a full sync. It returns a warning as refreshBeforeRead does.
+func refreshSession(ctx context.Context, database *db.DB, syncer *importer.Syncer, sessionID string) string {
+	if id, err := database.ResolveSessionID(sessionID); err == nil {
+		if provider, err := database.SessionProvider(ctx, id); err == nil {
+			syncCtx, cancel := context.WithTimeout(ctx, toolSyncWait)
+			synced, err := syncer.SyncSession(syncCtx, id, provider)
+			cancel()
+			if synced {
+				return ""
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "WARN: sync session %s: %v\n", id, err)
+			}
+		}
+	}
+	return refreshBeforeRead(ctx, syncer)
 }
 
 // liveIndex returns the live-session index for annotating results, or nil
@@ -357,7 +389,7 @@ func liveIndex(ctx context.Context, cache *liveness.Cache, database *db.DB) map[
 
 func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, syncer *importer.Syncer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		refreshBeforeRead(ctx, syncer)
+		stale := refreshBeforeRead(ctx, syncer)
 
 		var args SearchSessionsArgs
 		if m, ok := request.Params.Arguments.(map[string]interface{}); ok {
@@ -516,9 +548,7 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 		results, _ = trimSearchResultsToFit(results)
 
 		// Return results as JSON (interface concern - protocol)
-		resultJSON, err := json.Marshal(map[string]interface{}{
-			"sessions": results,
-		})
+		resultJSON, err := json.Marshal(sessionsResponse(results, stale))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to marshal results: %v", err)), nil
 		}
@@ -529,7 +559,7 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 
 func makeListRecentSessionsHandler(database *db.DB, liveCache *liveness.Cache, syncer *importer.Syncer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		refreshBeforeRead(ctx, syncer)
+		stale := refreshBeforeRead(ctx, syncer)
 
 		var args ListRecentSessionsArgs
 		if m, ok := request.Params.Arguments.(map[string]interface{}); ok {
@@ -579,9 +609,7 @@ func makeListRecentSessionsHandler(database *db.DB, liveCache *liveness.Cache, s
 		sessions, _ = trimSessionSummariesToFit(sessions)
 
 		// Return results as JSON
-		resultJSON, err := json.Marshal(map[string]interface{}{
-			"sessions": sessions,
-		})
+		resultJSON, err := json.Marshal(sessionsResponse(sessions, stale))
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to marshal results: %v", err)), nil
 		}
@@ -592,8 +620,6 @@ func makeListRecentSessionsHandler(database *db.DB, liveCache *liveness.Cache, s
 
 func makeGetSessionMessagesHandler(database *db.DB, liveCache *liveness.Cache, syncer *importer.Syncer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		refreshBeforeRead(ctx, syncer)
-
 		var args GetSessionMessagesArgs
 		if m, ok := request.Params.Arguments.(map[string]interface{}); ok {
 			coerceStringNumbers(m)
@@ -602,6 +628,8 @@ func makeGetSessionMessagesHandler(database *db.DB, liveCache *liveness.Cache, s
 		if err := json.Unmarshal(argsBytes, &args); err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid arguments: %v", err)), nil
 		}
+
+		stale := refreshSession(ctx, database, syncer, args.SessionID)
 
 		// Resolve to the canonical session id (core handles bare-UUID
 		// suffix matching). Unknown ids are an explicit error, never an
@@ -641,7 +669,7 @@ func makeGetSessionMessagesHandler(database *db.DB, liveCache *liveness.Cache, s
 
 		// Trim to fit token budget, measured against actual serialized JSON
 		originalCount := len(mcpMessages)
-		mcpMessages, truncated := trimMessagesToFit(mcpMessages, sessionID, totalCount, args.LastN > 0)
+		mcpMessages, truncated := trimMessagesToFit(mcpMessages, sessionID, totalCount, args.LastN > 0, aroundTarget(args))
 
 		var returnedFrom, returnedTo int
 		if len(mcpMessages) > 0 {
@@ -649,7 +677,16 @@ func makeGetSessionMessagesHandler(database *db.DB, liveCache *liveness.Cache, s
 			returnedTo = mcpMessages[len(mcpMessages)-1].Sequence
 		}
 
+		before, after, err := database.CountMessagesOutside(sessionID, returnedFrom, returnedTo)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("failed to count messages: %v", err)), nil
+		}
+		if len(mcpMessages) == 0 {
+			before, after = 0, totalCount
+		}
+
 		response := SessionMessagesResponse{
+			Stale: stale, MessagesBefore: before, MessagesAfter: after,
 			SessionID:     sessionID,
 			ResumeCommand: resumeCmd,
 			TotalCount:    totalCount,
@@ -695,6 +732,7 @@ type OpenSessionGroup struct {
 
 // OpenSessionsResponse represents the response from list_open_sessions.
 type OpenSessionsResponse struct {
+	Stale            string             `json:"stale_warning,omitempty"` // Set when the data may be out of date
 	Groups           []OpenSessionGroup `json:"groups"`
 	TotalSessions    int                `json:"total_sessions,omitempty"`
 	Truncated        bool               `json:"truncated,omitempty"`
@@ -703,8 +741,8 @@ type OpenSessionsResponse struct {
 
 func makeListOpenSessionsHandler(database *db.DB, liveCache *liveness.Cache, syncer *importer.Syncer) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		// A recent sync keeps idle times close to the latest transcripts.
-		refreshBeforeRead(ctx, syncer)
+		// Idle times come from the latest transcripts.
+		stale := refreshBeforeRead(ctx, syncer)
 
 		live, err := liveCache.Snapshot(ctx, database)
 		if err != nil {
@@ -730,6 +768,7 @@ func makeListOpenSessionsHandler(database *db.DB, liveCache *liveness.Cache, syn
 		}
 
 		resp := formatOpenSessionsResponse(groups)
+		resp.Stale = stale
 		resultJSON, err := json.Marshal(resp)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to marshal results: %v", err)), nil
@@ -851,7 +890,7 @@ func mustMarshal(v interface{}) []byte {
 // SessionMessagesResponse fits within MaxResponseTokens.
 // When tailMode is true (last_n request), only trims from the front to
 // preserve the most recent messages the caller asked for.
-func trimMessagesToFit(msgs []MessageDetail, sessionID string, totalCount int, tailMode bool) ([]MessageDetail, bool) {
+func trimMessagesToFit(msgs []MessageDetail, sessionID string, totalCount int, tailMode bool, around int) ([]MessageDetail, bool) {
 	budget := maxResponseBytes()
 	truncated := false
 
@@ -871,6 +910,14 @@ func trimMessagesToFit(msgs []MessageDetail, sessionID string, totalCount int, t
 		truncated = true
 		if tailMode {
 			msgs = msgs[1:]
+		} else if around > 0 {
+			// Keep the message asked about and those nearest it.
+			at := sort.Search(len(msgs), func(i int) bool { return msgs[i].Sequence >= around })
+			if at > len(msgs)-1-at {
+				msgs = msgs[1:]
+			} else {
+				msgs = msgs[:len(msgs)-1]
+			}
 		} else {
 			frontSize := len(msgs[0].Content)
 			backSize := len(msgs[len(msgs)-1].Content)
@@ -888,6 +935,25 @@ func trimMessagesToFit(msgs []MessageDetail, sessionID string, totalCount int, t
 		return nil, true
 	}
 	return msgs, truncated
+}
+
+// aroundTarget is the sequence a call asks for context around, or 0 when it
+// asks for the tail or the whole session.
+func aroundTarget(args GetSessionMessagesArgs) int {
+	if args.LastN > 0 {
+		return 0
+	}
+	return args.AroundSequence
+}
+
+// sessionsResponse is the response of the tools that list sessions, with a
+// warning when the data may be out of date.
+func sessionsResponse(sessions any, stale string) map[string]any {
+	response := map[string]any{"sessions": sessions}
+	if stale != "" {
+		response["stale_warning"] = stale
+	}
+	return response
 }
 
 // trimSearchResultsToFit removes the last session result until the serialized

@@ -7,8 +7,12 @@ import (
 	"fmt"
 	mathrand "math/rand/v2"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	gops "github.com/shirou/gopsutil/v4/process"
 
 	"github.com/neilberkman/ccrider/internal/core/db"
 )
@@ -189,6 +193,7 @@ func (s *Syncer) kick(staleBefore time.Time) <-chan struct{} {
 
 func (s *Syncer) pass(ctx context.Context, staleBefore time.Time) {
 	started := time.Now()
+	s.dropDeadLease()
 	acquired, err := s.db.AcquireSyncLease(s.holder, started, s.opts.LeaseTTL, staleBefore)
 	if err != nil {
 		s.opts.Logf("sync lease: %v", err)
@@ -222,6 +227,49 @@ func (s *Syncer) pass(ctx context.Context, staleBefore time.Time) {
 	if err := s.db.ReleaseSyncLease(s.holder, completed, started, time.Now()); err != nil {
 		s.opts.Logf("release sync lease: %v", err)
 	}
+}
+
+// dropDeadLease frees the lease when the process holding it, on this machine,
+// is gone: one that was killed during a pass can't release it, and would
+// otherwise stop every other process syncing until it expires.
+func (s *Syncer) dropDeadLease() {
+	holder, err := s.db.SyncLeaseHolder()
+	if err != nil || holder == "" || !leaseHolderDead(holder) {
+		return
+	}
+	if err := s.db.BreakSyncLease(holder); err != nil {
+		s.opts.Logf("free the sync lease of an ended process: %v", err)
+	}
+}
+
+// leaseHolderDead reports whether holder (see newLeaseHolder) names a process
+// of this machine that is no longer running. When it can't tell, it reports
+// false and the lease expires as usual.
+func leaseHolderDead(holder string) bool {
+	parts := strings.Split(holder, "/")
+	host, err := os.Hostname()
+	if err != nil || len(parts) != 3 || parts[0] != host {
+		return false
+	}
+	pid, err := strconv.ParseInt(parts[1], 10, 32)
+	if err != nil || pid <= 0 {
+		return false
+	}
+	running, err := gops.PidExists(int32(pid))
+	return err == nil && !running
+}
+
+// SyncSession brings one stored session up to date from its own file (see
+// Importer.SyncSession), whatever background passes are doing.
+func (s *Syncer) SyncSession(ctx context.Context, sessionID, provider string) (bool, error) {
+	return New(s.db).SyncSession(ctx, s.sources(), sessionID, provider)
+}
+
+// LastPass returns when the newest complete pass, by any process, started; the
+// zero time when there is none or it can't be read.
+func (s *Syncer) LastPass() time.Time {
+	started, _ := s.db.LastSyncPassStarted()
+	return started
 }
 
 // keepLease renews the lease until stop closes. If another holder has taken
