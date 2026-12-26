@@ -479,11 +479,18 @@ func (i *Importer) ImportDirectory(ctx context.Context, dirPath string, progress
 // rather than the size of its transcript. dirs are read as one source (see
 // sourceFiles).
 func (i *Importer) importDirectory(ctx context.Context, dirs []string, progress ProgressCallback, force bool, skipSubagents bool, parseFn ParseFunc, parseTailFn ParseTailFunc, provider string) (ImportResult, error) {
-	result := ImportResult{}
 	files, err := sourceFiles(dirs, skipSubagents, provider)
 	if err != nil {
-		return result, fmt.Errorf("failed to walk directory: %w", err)
+		return ImportResult{}, fmt.Errorf("failed to walk directory: %w", err)
 	}
+	return i.importFiles(ctx, files, "", progress, force, parseFn, parseTailFn, provider)
+}
+
+// importFiles imports the session files listed by sourceFiles, as
+// importDirectory describes. When every file belongs to one session,
+// onlySession names it, so only its stored record is loaded.
+func (i *Importer) importFiles(ctx context.Context, files []string, onlySession string, progress ProgressCallback, force bool, parseFn ParseFunc, parseTailFn ParseTailFunc, provider string) (ImportResult, error) {
+	result := ImportResult{}
 
 	// Pre-load all session metadata for fast lookups (avoids N queries)
 	type sessionMeta struct {
@@ -495,9 +502,10 @@ func (i *Importer) importDirectory(ctx context.Context, dirs []string, progress 
 	sessionMetadata := make(map[string]sessionMeta)
 
 	rows, err := i.db.Query(`
-		SELECT session_id, file_mtime, file_size, COALESCE(file_hash, ''), COALESCE(sync_state, '')
+		SELECT session_id, COALESCE(file_mtime, ''), file_size, COALESCE(file_hash, ''), COALESCE(sync_state, '')
 		FROM sessions
-	`)
+		WHERE ? = '' OR session_id = ?
+	`, onlySession, onlySession)
 	if err != nil {
 		return result, fmt.Errorf("failed to load session metadata: %w", err)
 	}

@@ -71,6 +71,20 @@ func (db *DB) AcquireSyncLease(holder string, now time.Time, ttl time.Duration, 
 	return n == 1, err
 }
 
+// SyncLeaseHolder returns who holds the sync lease, or "" when it is free.
+func (db *DB) SyncLeaseHolder() (string, error) {
+	var holder string
+	err := db.conn.QueryRow(`SELECT holder FROM sync_lease WHERE id = 1`).Scan(&holder)
+	return holder, err
+}
+
+// BreakSyncLease frees the lease if holder still has it, for a holder known to
+// have ended without releasing it.
+func (db *DB) BreakSyncLease(holder string) error {
+	_, err := db.conn.Exec(`UPDATE sync_lease SET holder = '', expires_at = 0 WHERE id = 1 AND holder = ?`, holder)
+	return err
+}
+
 // RenewSyncLease extends holder's lease to now+ttl. It returns false when
 // holder no longer has the lease.
 func (db *DB) RenewSyncLease(holder string, now time.Time, ttl time.Duration) (bool, error) {

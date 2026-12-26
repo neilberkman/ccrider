@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/neilberkman/ccrider/internal/core/config"
@@ -398,7 +399,7 @@ func (i *Importer) PrepareSource(ctx context.Context, src Source, force bool) (P
 			if err := ctx.Err(); err != nil {
 				return ImportResult{}, err
 			}
-			result, err := i.importDirectory(ctx, src.dirs(), progress, force, src.SkipSubagents, src.ParseFn, src.ParseTailFn, src.Provider)
+			result, err := i.importFiles(ctx, files, "", progress, force, src.ParseFn, src.ParseTailFn, src.Provider)
 			if err != nil {
 				return result, err
 			}
@@ -500,44 +501,82 @@ func CountJSONLFiles(dirPath string, skipSubagents bool) (int, error) {
 }
 
 // SyncAll imports all supplied sources for background consumers and aggregates
-// individual failures for the interface to report. A source that fails does
-// not stop the ones after it; only the end of ctx does. Callers that can serve
-// cached data should treat the returned error as a degraded refresh, not a
-// failed query.
+// individual failures for the interface to report. Sources are read at the
+// same time: most of a routine sync is listing files and checking whether
+// they changed, and the database takes one source's writes at a time. A
+// source that fails does not stop the others; only the end of ctx does.
+// Callers that can serve cached data should treat the returned error as a
+// degraded refresh, not a failed query.
 func (i *Importer) SyncAll(ctx context.Context, sources []Source, force bool) error {
+	failures := make([]error, len(sources))
+	var wg sync.WaitGroup
+	for n, src := range sources {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			failures[n] = i.syncSource(ctx, src, force)
+		}()
+	}
+	wg.Wait()
+	err := errors.Join(failures...)
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		err = errors.Join(err, ctxErr)
+	}
+	return err
+}
+
+func (i *Importer) syncSource(ctx context.Context, src Source, force bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	prepared, err := i.PrepareSource(ctx, src, force)
+	if err != nil {
+		return fmt.Errorf("%s sync failed: %w", src.Provider, err)
+	}
+	if prepared.Warning != nil {
+		return fmt.Errorf("%s sync skipped: %w", prepared.Provider, prepared.Warning)
+	}
+	result, runErr := prepared.Run(ctx, nil)
 	var failures []error
-	for _, src := range sources {
-		if err := ctx.Err(); err != nil {
-			failures = append(failures, err)
-			return errors.Join(failures...)
-		}
-		prepared, err := i.PrepareSource(ctx, src, force)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s sync failed: %w", src.Provider, err))
-			if ctx.Err() != nil {
-				return errors.Join(failures...)
-			}
-			continue
-		}
-		if prepared.Warning != nil {
-			failures = append(failures, fmt.Errorf("%s sync skipped: %w", prepared.Provider, prepared.Warning))
-			continue
-		}
-		result, runErr := prepared.Run(ctx, nil)
-		for _, failure := range result.Failures {
-			failures = append(failures, fmt.Errorf("%s %s: %w", src.Provider, failure.ID, failure.Err))
-		}
-		if len(result.Deferred) > 0 {
-			failures = append(failures, fmt.Errorf("%s sync incomplete: %d sessions deferred (%s)", src.Provider, len(result.Deferred), summarizeIDs(result.Deferred, 5)))
-		}
-		if runErr != nil {
-			failures = append(failures, fmt.Errorf("%s sync failed: %w", src.Provider, runErr))
-			if ctx.Err() != nil {
-				return errors.Join(failures...)
-			}
-		}
+	for _, failure := range result.Failures {
+		failures = append(failures, fmt.Errorf("%s %s: %w", src.Provider, failure.ID, failure.Err))
+	}
+	if len(result.Deferred) > 0 {
+		failures = append(failures, fmt.Errorf("%s sync incomplete: %d sessions deferred (%s)", src.Provider, len(result.Deferred), summarizeIDs(result.Deferred, 5)))
+	}
+	if runErr != nil {
+		failures = append(failures, fmt.Errorf("%s sync failed: %w", src.Provider, runErr))
 	}
 	return errors.Join(failures...)
+}
+
+// SyncSession imports one stored session's file, without looking at any other
+// session, so a read of that session is current at little cost. It reports
+// false when the session has no file of its own to read (an enumerated or
+// remote provider, or a file that is gone); only a sync of its source, if
+// anything, can then refresh it.
+func (i *Importer) SyncSession(ctx context.Context, sources []Source, sessionID, provider string) (bool, error) {
+	for _, src := range sources {
+		if src.Provider != provider || src.ParseFn == nil {
+			continue
+		}
+		file, err := src.sessionFile(sessionID)
+		if err != nil {
+			return false, err
+		}
+		if file == "" {
+			return false, nil
+		}
+		result, err := i.importFiles(ctx, []string{file}, sessionID, nil, false, src.ParseFn, src.ParseTailFn, provider)
+		if err != nil {
+			return false, err
+		}
+		if len(result.Failures) > 0 {
+			return false, result.Failures[0].Err
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func summarizeIDs(ids []string, limit int) string {

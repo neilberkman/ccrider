@@ -613,17 +613,29 @@ func (db *DB) GetRecoveryContext(sessionID string, contextMsgs int) (*RecoveryCo
 	return ctx, nil
 }
 
+// CountMessagesOutside counts a session's messages before sequence from and
+// after sequence to.
+func (db *DB) CountMessagesOutside(sessionID string, from, to int) (before, after int, err error) {
+	err = db.QueryRow(`
+		SELECT COALESCE(SUM(sequence < ?), 0), COALESCE(SUM(sequence > ?), 0) FROM messages
+		WHERE session_id = (SELECT id FROM sessions WHERE session_id = ?)
+	`, from, to, sessionID).Scan(&before, &after)
+	return before, after, err
+}
+
 // GetSessionMessagesOptions specifies filtering options for GetSessionMessages
 type GetSessionMessagesOptions struct {
 	LastN          int // Return last N messages (tail mode)
 	AroundSequence int // Return messages around this sequence number
-	ContextSize    int // Messages before/after AroundSequence (default 10)
+	ContextSize    int // Messages before and after AroundSequence, not sequence numbers (default 10)
 }
 
 // GetSessionMessages returns messages from a session with optional filtering
-// - LastN > 0: returns last N messages
-// - AroundSequence > 0: returns messages around that sequence (±ContextSize)
-// - Neither: returns all messages
+//   - LastN > 0: returns last N messages
+//   - AroundSequence > 0: returns the message at that sequence with ContextSize
+//     messages before it and after it. Sequence numbers have gaps, since entries
+//     without text are not stored.
+//   - Neither: returns all messages
 func (db *DB) GetSessionMessages(sessionID string, opts GetSessionMessagesOptions) ([]SessionMessage, int, error) {
 	sessionID, err := db.ResolveSessionID(sessionID)
 	if err != nil {
@@ -660,20 +672,32 @@ func (db *DB) GetSessionMessages(sessionID string, opts GetSessionMessagesOption
 		if contextSize <= 0 {
 			contextSize = 10
 		}
-		startSeq := opts.AroundSequence - contextSize
-		if startSeq < 0 {
-			startSeq = 0
-		}
-		endSeq := opts.AroundSequence + contextSize
-
 		query = `
-			SELECT type, sender, text_content, timestamp, sequence
-			FROM messages
-			WHERE session_id = (SELECT id FROM sessions WHERE session_id = ?)
-			  AND sequence >= ? AND sequence <= ?
-			ORDER BY sequence ASC
+			SELECT type, sender, text_content, timestamp, sequence FROM (
+				SELECT * FROM (
+					SELECT id, type, sender, text_content, timestamp, sequence FROM messages
+					WHERE session_id = (SELECT id FROM sessions WHERE session_id = ?) AND sequence < ?
+					ORDER BY sequence DESC, id DESC LIMIT ?
+				)
+				UNION ALL
+				SELECT * FROM (
+					SELECT id, type, sender, text_content, timestamp, sequence FROM messages
+					WHERE session_id = (SELECT id FROM sessions WHERE session_id = ?) AND sequence = ?
+				)
+				UNION ALL
+				SELECT * FROM (
+					SELECT id, type, sender, text_content, timestamp, sequence FROM messages
+					WHERE session_id = (SELECT id FROM sessions WHERE session_id = ?) AND sequence > ?
+					ORDER BY sequence ASC, id ASC LIMIT ?
+				)
+			)
+			ORDER BY sequence ASC, id ASC
 		`
-		args = []interface{}{sessionID, startSeq, endSeq}
+		args = []interface{}{
+			sessionID, opts.AroundSequence, contextSize,
+			sessionID, opts.AroundSequence,
+			sessionID, opts.AroundSequence, contextSize,
+		}
 	} else {
 		// All messages
 		query = `

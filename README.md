@@ -176,7 +176,7 @@ Use command `ccrider` with args `["serve-mcp"]`.
 - **wait_for_session** - Wait for another session to finish a turn, write a message or phrase, or send a signal
 - **send_session_signal** - Post a signal to a channel, waking sessions that wait on it
 
-`search_sessions`, `list_recent_sessions`, and `list_session_anchors` support a `provider` parameter to filter by `claude`, `codex`, `copilot`, `opencode`, `pi`, `antigravity`, `antigravity-ide`, `antigravity-desktop`, `rovo`, or `amp`. Search and retrieval tools read your local session database; anchor generation saves a bookmark there. Local providers are read from disk; Amp threads are fetched from your authenticated Amp account during sync and then stored locally.
+`search_sessions`, `list_recent_sessions`, and `list_session_anchors` support a `provider` parameter to filter by `claude`, `codex`, `copilot`, `opencode`, `pi`, `antigravity`, `antigravity-ide`, `antigravity-desktop`, `rovo`, or `amp`. Search and retrieval tools read your local session database; anchor generation saves a bookmark there. Every call first brings that database up to date: `get_session_messages` reads the session's own file, and the other tools sync all local sessions. If that takes more than 20 seconds, the result carries a `stale_warning`. Local providers are read from disk; Amp threads are fetched from your authenticated Amp account during sync and then stored locally.
 
 ### Saving and finding session anchors
 

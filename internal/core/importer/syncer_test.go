@@ -3,6 +3,9 @@ package importer
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -223,5 +226,75 @@ func TestSyncerStartRunsAPassAndStopWaits(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > time.Second || count.Load() != 1 {
 		t.Fatalf("after stop: Refresh took %v, enumerations = %d; want an immediate return and no new pass", elapsed, count.Load())
+	}
+}
+
+// A process killed during a pass leaves its lease behind; the next pass takes
+// it at once instead of waiting for it to expire.
+func TestSyncerTakesTheLeaseOfADeadProcess(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip("no host name")
+	}
+	child := exec.Command(os.Args[0], "-test.run=^$")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, holder string
+		want         bool
+	}{
+		{"dead", fmt.Sprintf("%s/%d/abc", host, child.Process.Pid), true},
+		{"running", fmt.Sprintf("%s/%d/abc", host, os.Getpid()), false},
+		{"another machine", fmt.Sprintf("not-%s/%d/abc", host, child.Process.Pid), false},
+		{"unreadable", "crashed", false},
+	} {
+		database := openSyncerDB(t, filepath.Join(t.TempDir(), "s.db"))
+		if _, err := database.Exec(`UPDATE sync_lease SET holder = ?, expires_at = ? WHERE id = 1`, tc.holder, time.Now().Add(time.Hour).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		var count atomic.Int32
+		syncer := testSyncer(database, SyncerOptions{}, countingSource("p", 0, &count))
+		wait := 300 * time.Millisecond
+		if tc.want {
+			wait = 5 * time.Second
+		}
+		if got := syncer.Refresh(context.Background(), time.Now(), wait); got != tc.want {
+			t.Errorf("%s holder: synced = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Sources are read at the same time.
+func TestSyncAllReadsSourcesTogether(t *testing.T) {
+	database := openSyncerDB(t, filepath.Join(t.TempDir(), "s.db"))
+	const n = 4
+	var arrived sync.WaitGroup
+	arrived.Add(n)
+	var sources []Source
+	for i := range n {
+		var count atomic.Int32
+		src := countingSource(fmt.Sprintf("p%d", i), 0, &count)
+		enumerate := src.EnumerateFn
+		src.EnumerateFn = func() ([]*ccsessions.ParsedSession, error) {
+			arrived.Done()
+			arrived.Wait() // every source must be reading before any returns
+			return enumerate()
+		}
+		sources = append(sources, src)
+	}
+	done := make(chan error, 1)
+	go func() { done <- New(database).SyncAll(context.Background(), sources, false) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("sources were read one after another")
+	}
+	var stored int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&stored); err != nil || stored != n {
+		t.Errorf("stored %d messages (%v), want %d", stored, err, n)
 	}
 }

@@ -22,6 +22,42 @@ func (s Source) dirs() []string {
 	return append([]string{s.Path}, s.ExtraPaths...)
 }
 
+// sessionFile finds the file a sync would import the session from, or "" when
+// there is none.
+func (s Source) sessionFile(sessionID string) (string, error) {
+	// Claude Code keeps a session at <project>/<id>.jsonl, so look there
+	// before listing every file. A session in several directories is read
+	// from its newest file, as in sourceFiles.
+	if s.Provider == "claude" && !strings.ContainsAny(sessionID, `*?[\/`) {
+		newest, newestTime := "", time.Time{}
+		for _, dir := range s.dirs() {
+			projects, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, project := range projects {
+				path := filepath.Join(dir, project.Name(), sessionID+".jsonl")
+				if info, err := os.Stat(path); err == nil && (newest == "" || info.ModTime().After(newestTime)) {
+					newest, newestTime = path, info.ModTime()
+				}
+			}
+		}
+		if newest != "" {
+			return newest, nil
+		}
+	}
+	files, err := sourceFiles(s.dirs(), s.SkipSubagents, s.Provider)
+	if err != nil {
+		return "", err
+	}
+	for _, file := range files {
+		if sessionFileID(file, s.Provider) == sessionID {
+			return file, nil
+		}
+	}
+	return "", nil
+}
+
 // sourceFiles lists the session files in dirs. A session found in more than
 // one directory is read only from its most recently modified file, so the
 // stored copy doesn't switch between files on every sync, with each switch

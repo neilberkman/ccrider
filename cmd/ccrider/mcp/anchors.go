@@ -37,6 +37,7 @@ type SessionAnchorResult struct {
 }
 
 type ListSessionAnchorsResponse struct {
+	Stale      string                `json:"stale_warning,omitempty"` // Set when the data may be out of date
 	Anchors    []SessionAnchorResult `json:"anchors"`
 	Total      int                   `json:"total"`
 	NextOffset *int                  `json:"next_offset,omitempty"`
@@ -78,7 +79,7 @@ func makeGenerateSessionAnchorHandler(database *db.DB, syncer *importer.Syncer) 
 			return mcp.NewToolResultError(fmt.Sprintf("invalid arguments: %v", err)), nil
 		}
 		if args.SessionID != "" {
-			refreshBeforeRead(ctx, syncer)
+			refreshSession(ctx, database, syncer, args.SessionID)
 		}
 		anchor, err := database.GenerateSessionAnchor(ctx, db.GenerateSessionAnchorOptions{
 			Label: args.Label, SessionID: args.SessionID,
@@ -128,7 +129,7 @@ func makeListSessionAnchorsHandler(database *db.DB, syncer *importer.Syncer) fun
 			args.Limit = 20
 		}
 		args.Limit = min(args.Limit, 100)
-		refreshBeforeRead(ctx, syncer)
+		stale := refreshBeforeRead(ctx, syncer)
 		anchors, err := database.ListSessionAnchors(ctx, db.SessionAnchorFilters{
 			SessionID: args.SessionID, ProjectPath: args.Project, Provider: args.Provider,
 		})
@@ -137,6 +138,7 @@ func makeListSessionAnchorsHandler(database *db.DB, syncer *importer.Syncer) fun
 		}
 		cfg, _ := config.Load()
 		result := formatAnchorPage(anchors, args.Offset, args.Limit, cfg)
+		result.Stale = stale
 		return mcp.NewToolResultText(string(mustMarshal(result))), nil
 	}
 }
