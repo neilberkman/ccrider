@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.31.0] - 2026-12-26
+
+### Changed
+
+- **Code blocks stand out in the session view** ([#90](https://github.com/neilberkman/ccrider/pull/90), [#73](https://github.com/neilberkman/ccrider/issues/73)) — a bar runs down the side of fenced code, in place of the fence lines, and code keeps its spacing instead of wrapping at spaces. Thanks to @Evidlo for the mockup
+
 ## [1.30.0] - 2026-12-26
 
 ### Changed
