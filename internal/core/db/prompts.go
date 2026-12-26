@@ -32,6 +32,18 @@ var injectedUserMessagePatterns = []string{
 	"<subagent_notification>%",
 }
 
+// ToolOutputSQL returns a SQL condition, true when the message aliased m holds
+// a tool's output: its stored content has a tool_result block. m is always a
+// constant alias, never input.
+func ToolOutputSQL(m string) string {
+	// CASE, not AND: SQLite may evaluate AND's sides in any order, and the
+	// JSON functions fail on content that isn't JSON.
+	return "(CASE WHEN json_valid(" + m + ".content) THEN" +
+		" COALESCE(json_type(" + m + ".content, '$.content') = 'array', 0)" +
+		" AND EXISTS (SELECT 1 FROM json_each(" + m + ".content, '$.content')" +
+		" WHERE json_extract(value, '$.type') = 'tool_result') ELSE 0 END)"
+}
+
 // UserPromptSQL returns a SQL condition, true when the message aliased m was
 // written by the user: a user-role message that is neither a tool's output
 // (Claude Code stores tool results as user messages; their stored content
@@ -40,12 +52,7 @@ var injectedUserMessagePatterns = []string{
 func UserPromptSQL(m string) string {
 	parts := []string{
 		m + ".type = 'user'",
-		// CASE, not AND: SQLite may evaluate AND's sides in any order, and
-		// the JSON functions fail on content that isn't JSON.
-		"NOT (CASE WHEN json_valid(" + m + ".content) THEN" +
-			" COALESCE(json_type(" + m + ".content, '$.content') = 'array', 0)" +
-			" AND EXISTS (SELECT 1 FROM json_each(" + m + ".content, '$.content')" +
-			" WHERE json_extract(value, '$.type') = 'tool_result') ELSE 0 END)",
+		"NOT " + ToolOutputSQL(m),
 	}
 	for _, pattern := range injectedUserMessagePatterns {
 		parts = append(parts, m+".text_content NOT LIKE '"+pattern+"'")

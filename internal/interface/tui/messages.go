@@ -238,11 +238,18 @@ func loadSessionDetail(database *db.DB, sessionID string) tea.Cmd {
 
 		var messages []messageItem
 		for _, coreMsg := range coreDetail.Messages {
+			content := coreMsg.Content
+			if coreMsg.ToolOutput {
+				if outline, ok := coresession.OutlineJSON(content); ok {
+					content = outline
+				}
+			}
 			messages = append(messages, messageItem{
-				Type:      coreMsg.Type,
-				Content:   coreMsg.Content,
-				Timestamp: coreMsg.Timestamp.Format(time.RFC3339),
-				Injected:  coreMsg.Injected,
+				Type:       coreMsg.Type,
+				Content:    content,
+				Timestamp:  coreMsg.Timestamp.Format(time.RFC3339),
+				Injected:   coreMsg.Injected,
+				ToolOutput: coreMsg.ToolOutput,
 			})
 		}
 

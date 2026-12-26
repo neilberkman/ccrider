@@ -56,6 +56,9 @@ func GenerateMarkdown(database *db.DB, sessionID string) (string, error) {
 		if msg.Injected {
 			label = "SYSTEM"
 		}
+		if msg.ToolOutput {
+			label = "TOOL RESULT"
+		}
 
 		// Message header
 		b.WriteString("**")
