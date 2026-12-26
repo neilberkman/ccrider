@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.30.0] - 2026-12-26
+
+### Changed
+
+- **MCP tools read current data on every call** ([#89](https://github.com/neilberkman/ccrider/pull/89)) — since 1.18.0 they accepted a sync up to 30 seconds old, and after waiting 10 seconds for a newer one served old data without saying so. `get_session_messages` now reads the session's own file each time, and the other tools wait for a sync that started after the call. When that takes more than 20 seconds, the result carries a `stale_warning` with the age of the last sync. Servers already running keep the old behaviour until their session restarts
+- **Sync is faster** ([#89](https://github.com/neilberkman/ccrider/pull/89)) — it reads every agent's sessions at the same time and lists each one's files once. On a history of 38,581 sessions, a routine sync went from about 3 s to 0.8 s
+
+### Fixed
+
+- **`context_size` counts messages** ([#89](https://github.com/neilberkman/ccrider/pull/89)) — `get_session_messages` applied it to sequence numbers, which have gaps, so `around_sequence` could leave out the very next message. Results now also say how many messages lie before and after (`messages_before`, `messages_after`), and a result cut to size keeps the message asked about
+- **A server killed during a sync no longer blocks the others** ([#89](https://github.com/neilberkman/ccrider/pull/89)) — it kept the shared sync lock for up to a minute
+- **A session with no recorded file time no longer stops its agent's sessions from syncing** ([#89](https://github.com/neilberkman/ccrider/pull/89))
+
 ## [1.29.0] - 2026-12-26
 
 ### Changed
