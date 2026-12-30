@@ -30,7 +30,7 @@ The default template is:
 ```
 Resuming session from {{last_updated}}.{{#different_directory}} Started in your last working directory: {{last_cwd}}{{/different_directory}}
 
-IMPORTANT: This session has been inactive for {{time_since}}. Before proceeding: check git status, look around to understand what changed, and be careful not to overwrite any work in progress.
+IMPORTANT: This session was last active {{time_since}}. Before proceeding: check git status, look around to understand what changed, and be careful not to overwrite any work in progress.
 ```
 
 Note: ccrider starts the provider CLI from the original project directory so session lookup works. The template can still mention `last_cwd` when the session had moved into a worktree or subdirectory.
@@ -88,7 +88,7 @@ This shows:
 ### Minimal prompt:
 
 ```
-Back in session from {{time_since}} ago.{{#different_directory}} You were in {{last_cwd}}{{/different_directory}}
+Back in session from {{time_since}}.{{#different_directory}} You were in {{last_cwd}}{{/different_directory}}
 ```
 
 ### Using conditionals for context:
