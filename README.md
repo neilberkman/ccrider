@@ -93,6 +93,14 @@ Results are ranked by relevance. Any of your words can match, so a session is fo
 
 Press **r** in the TUI to launch the provider's resume command in the right directory with the right session. Use **c** to copy that command or **o** to open it in a new terminal. Pi resumes with `pi --session <id>` and forks with `pi --fork <id>`; Antigravity CLI sessions resume with `agy --conversation <id>` and fork interactively with `/fork`; Antigravity IDE and desktop app conversations are searchable and browsable but have no terminal resume command, so reopen them in the app; Amp resumes with `amp threads continue <id>`.
 
+#### Continue in another agent
+
+**R** lists the agents a session can go on in, so one started in Codex can move to Claude Code, and the other way around. Pick one with **↑/↓** and press **Enter**.
+
+Only the agent a session came from can truly resume it. Any other agent starts a new session in the directory where you last worked, with a prompt telling it where to read the conversation: the ccrider MCP server's `get_session_messages`, or `ccrider view` without it. The new session doesn't have the original's context, tool state or permissions, and the original is left as it was.
+
+This works for Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi and Antigravity CLI. Amp and Rovo CLI sessions can go to another agent, but not the reverse. So can Antigravity IDE and desktop app sessions, where **r** opens the list too.
+
 ### 4. Incremental Sync
 
 ```bash
