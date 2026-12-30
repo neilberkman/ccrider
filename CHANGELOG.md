@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.32.0] - 2026-12-29
+
+### Added
+
+- **Continue a session in another agent** ([#91](https://github.com/neilberkman/ccrider/pull/91)) — press `R` in a session to pick Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi or Antigravity CLI. The agent the session came from resumes it; any other starts a new session where you last worked, with a prompt telling it where to read the conversation, to sum up where the work stands and to wait. The original is left as it was. `r` still resumes at once, and opens the list for sessions that can't be resumed from a terminal, such as Antigravity IDE's. Amp and Rovo CLI sessions can move to another agent, but not the reverse. Thanks to @penguinboi
+
+### Fixed
+
+- **The resume prompt no longer says "inactive for 9 hours ago"** ([#92](https://github.com/neilberkman/ccrider/pull/92)) — it now says the session "was last active 9 hours ago". Custom prompts are unaffected. Thanks to @penguinboi
+
 ## [1.31.0] - 2026-12-26
 
 ### Changed
