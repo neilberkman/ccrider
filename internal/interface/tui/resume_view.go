@@ -74,19 +74,24 @@ func (m Model) updateResume(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		current := m.currentSession
 		if choice.original {
-			return m, launchSession(
-				current.Session.Provider,
-				current.resumeID(false),
-				current.Session.Project,
-				current.LastCwd,
-				current.UpdatedAt,
-				current.Session.Summary,
-				false,
-			)
+			return m, resumeOriginal(current)
 		}
 		return m, handOffSession(m.resumeChoices[0].provider, choice.provider, current)
 	}
 	return m, nil
+}
+
+// resumeOriginal resumes the session in the agent it came from.
+func resumeOriginal(current *sessionDetail) tea.Cmd {
+	return launchSession(
+		current.Session.Provider,
+		current.resumeID(false),
+		current.Session.Project,
+		current.LastCwd,
+		current.UpdatedAt,
+		current.Session.Summary,
+		false,
+	)
 }
 
 // handOffSession quits the TUI so the CLI layer can start the target agent on

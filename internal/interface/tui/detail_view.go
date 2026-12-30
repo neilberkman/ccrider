@@ -433,6 +433,17 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "r":
+		// Resume session with its provider CLI, or choose another agent when
+		// it has none
+		if m.currentSession != nil {
+			if session.ResumeUnavailableReason(m.currentSession.Session.Provider) != "" {
+				return m.openResumeView(), nil
+			}
+			return m, resumeOriginal(m.currentSession)
+		}
+		return m, nil
+
+	case "R":
 		// Choose an agent to continue the session in
 		if m.currentSession != nil {
 			return m.openResumeView(), nil
@@ -943,13 +954,13 @@ func detailFooter(provider string, scrolled float64, width int) string {
 		if session.SupportsFork(provider) {
 			items = append(items, "f fork")
 		}
-		items = append(items, "o open", "c copy")
+		items = append(items, "o open", "c copy", "R other agent")
 	} else {
 		items = append(items, "r continue")
 	}
 	items = append(items, "y copy ID", "/ search", "esc back")
 	room := width - lipgloss.Width(percent) - 1
-	for _, drop := range []string{"c copy", "o open", "f fork", "y copy ID", "e export", ""} {
+	for _, drop := range []string{"c copy", "o open", "R other agent", "f fork", "y copy ID", "e export", ""} {
 		hints := strings.Join(items, " · ")
 		if drop == "" || lipgloss.Width(hints) <= room {
 			return hints + strings.Repeat(" ", max(room-lipgloss.Width(hints), 0)+1) + percent

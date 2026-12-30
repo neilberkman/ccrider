@@ -27,9 +27,17 @@ func press(t *testing.T, m Model, key string) (Model, tea.Cmd) {
 	return next.(Model), cmd
 }
 
-// openPicker presses r on a session from the given provider.
+// openPicker presses R on a session from the given provider.
 func openPicker(t *testing.T, provider string) Model {
 	t.Helper()
+	m, cmd := press(t, openSession(provider), "R")
+	if cmd != nil || m.mode != resumeView {
+		t.Fatalf("R started something before a choice was made: mode %v", m.mode)
+	}
+	return m
+}
+
+func openSession(provider string) Model {
 	m := newTestModel()
 	m.width, m.height = 100, 40
 	m.mode = detailView
@@ -37,10 +45,6 @@ func openPicker(t *testing.T, provider string) Model {
 		Session:   sessionItem{ID: "original", Provider: provider, Project: "/project", Summary: "Fix the build", ResumeVia: "root"},
 		LastCwd:   "/worktree",
 		UpdatedAt: "2026-12-29 10:00:00",
-	}
-	m, cmd := press(t, m, "r")
-	if cmd != nil || m.mode != resumeView {
-		t.Fatalf("r started something before a choice was made: mode %v", m.mode)
 	}
 	return m
 }
@@ -56,6 +60,34 @@ func moveTo(t *testing.T, m Model, provider string) Model {
 	}
 	t.Fatalf("could not reach %s", provider)
 	return m
+}
+
+func TestResumeKeyResumesAtOnce(t *testing.T) {
+	for _, provider := range []string{"", session.ProviderClaude, session.ProviderCodex, session.ProviderAmp} {
+		m, cmd := press(t, openSession(provider), "r")
+		if cmd == nil {
+			t.Fatalf("%q: r did not resume", provider)
+		}
+		next, _ := m.Update(cmd())
+		m = next.(Model)
+		if m.LaunchProvider != provider || m.LaunchHandoffFrom != "" || m.LaunchSessionID != "root" {
+			t.Errorf("%q: launched provider %q, handoff from %q, session %q", provider, m.LaunchProvider, m.LaunchHandoffFrom, m.LaunchSessionID)
+		}
+	}
+}
+
+func TestResumeKeyOpensPickerWhenOriginalCannotResume(t *testing.T) {
+	for _, provider := range []string{session.ProviderAntigravityIDE, session.ProviderAntigravityDesktop} {
+		if m, cmd := press(t, openSession(provider), "r"); cmd != nil || m.mode != resumeView {
+			t.Errorf("%s: r left mode %v, want the picker", provider, m.mode)
+		}
+	}
+}
+
+func TestDetailFooterNamesThePickerKey(t *testing.T) {
+	if got := detailFooter(session.ProviderClaude, 0, 200); !strings.Contains(got, "R other agent") {
+		t.Errorf("footer %q lacks the picker key", got)
+	}
 }
 
 func TestResumeEnterResumesOriginal(t *testing.T) {
@@ -129,11 +161,10 @@ func TestResumeCursorSkipsUnavailableAgents(t *testing.T) {
 		seen[m.resumeChoices[m.resumeIdx].provider] = true
 		m, _ = press(t, m, "down")
 	}
-	if seen[session.ProviderRovo] {
-		t.Error("cursor stopped on Rovo CLI, which cannot take a session")
-	}
-	if !seen[session.ProviderAmp] {
-		t.Error("cursor never got past Rovo CLI to Amp")
+	for _, choice := range m.resumeChoices {
+		if seen[choice.provider] != (choice.unavailable == "") {
+			t.Errorf("cursor reached %s = %v, unavailable %q", choice.product, seen[choice.provider], choice.unavailable)
+		}
 	}
 	for range len(m.resumeChoices) * 2 {
 		m, _ = press(t, m, "up")

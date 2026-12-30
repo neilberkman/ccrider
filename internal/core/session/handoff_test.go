@@ -76,7 +76,6 @@ func TestHandoffCommand(t *testing.T) {
 		ProviderOpenCode:    `opencode --one --two --prompt 'it'\''s here'`,
 		ProviderPi:          `pi --one --two 'it'\''s here'`,
 		ProviderAntigravity: `agy --one --two -i 'it'\''s here'`,
-		ProviderAmp:         `printf %s 'it'\''s here' | amp --one --two`,
 	} {
 		got, err := HandoffCommand(provider, "it's here", flags)
 		if err != nil || got != want {
@@ -86,7 +85,7 @@ func TestHandoffCommand(t *testing.T) {
 }
 
 func TestHandoffCommandRefusesAgentsThatCannotStart(t *testing.T) {
-	for _, provider := range []string{ProviderRovo, ProviderAntigravityIDE, ProviderAntigravityDesktop} {
+	for _, provider := range []string{ProviderAmp, ProviderRovo, ProviderAntigravityIDE, ProviderAntigravityDesktop} {
 		if cmd, err := HandoffCommand(provider, "hello", nil); err == nil || cmd != "" {
 			t.Errorf("%s: got %q, %v; want an error", provider, cmd, err)
 		}

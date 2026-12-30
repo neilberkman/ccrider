@@ -254,11 +254,10 @@ var providers = []providerInfo{
 				AcceptsPrompt: false,
 			}
 		},
-		StartWithPrompt: func(promptArg string, flags []string) string {
-			// amp takes the first message of an interactive thread from stdin.
-			return fmt.Sprintf("printf %%s %s | amp%s", promptArg, joinFlags(flags))
-		},
-		WorkingDir: workingDirExistingPreferred,
+		// amp takes a first message only on stdin, where a logged-out amp reads
+		// it as the answer to its login question.
+		HandoffUnavailable: "Amp can't be started with a prompt from ccrider yet",
+		WorkingDir:         workingDirExistingPreferred,
 	},
 }
 
