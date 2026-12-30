@@ -13,7 +13,7 @@ const DefaultResumePrompt = `Resuming session from {{last_updated}}.{{#different
 
 CRITICAL: You MUST immediately cd to {{last_cwd}} before doing anything else. The session was launched from the project root for database access, but all your work is in the worktree directory.{{/different_directory}}
 
-IMPORTANT: This session has been inactive for {{time_since}}. Before proceeding: check git status, look around to understand what changed, and be careful not to overwrite any work in progress.`
+IMPORTANT: This session was last active {{time_since}}. Before proceeding: check git status, look around to understand what changed, and be careful not to overwrite any work in progress.`
 
 type Config struct {
 	AmpEnabled           bool

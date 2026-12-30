@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/neilberkman/ccrider/internal/core/config"
 )
 
 func TestParseSessionTime(t *testing.T) {
@@ -49,6 +51,16 @@ func TestRenderResumePrompt(t *testing.T) {
 			t.Errorf("prompt = %q, want fallback %q", got, want)
 		}
 	})
+}
+
+// {{time_since}} already ends in "ago", so the sentence around it must not
+// read "inactive for 9 hours ago".
+func TestDefaultResumePromptSaysWhenLastActive(t *testing.T) {
+	updatedAt := time.Now().UTC().Add(-9*time.Hour - time.Minute).Format(time.RFC3339)
+	got := RenderResumePrompt(config.DefaultResumePrompt, "/proj", "/proj", updatedAt)
+	if want := "This session was last active 9 hours ago."; !strings.Contains(got, want) {
+		t.Errorf("prompt = %q, want it to contain %q", got, want)
+	}
 }
 
 func TestRenderResumePromptOneLine(t *testing.T) {
