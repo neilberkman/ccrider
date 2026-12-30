@@ -23,6 +23,7 @@ const (
 	helpView
 	terminalFallbackView
 	exportDialogView
+	resumeView
 )
 
 type Model struct {
@@ -75,6 +76,13 @@ type Model struct {
 	LaunchUpdatedAt   string
 	LaunchSummary     string
 	LaunchFork        bool
+	// LaunchHandoffFrom is the provider the session came from when
+	// LaunchProvider is a different agent taking it over, else empty.
+	LaunchHandoffFrom string
+
+	// Agents the open session can continue in, and the selected one
+	resumeChoices []resumeChoice
+	resumeIdx     int
 
 	// Terminal fallback state (when can't spawn terminal)
 	fallbackProvider    string
@@ -377,6 +385,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateTerminalFallback(msg)
 		case exportDialogView:
 			return m.updateExportDialog(msg)
+		case resumeView:
+			return m.updateResume(msg)
 		}
 
 	case syncProgressMsg:
@@ -467,6 +477,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.LaunchUpdatedAt = msg.updatedAt
 			m.LaunchSummary = msg.summary
 			m.LaunchFork = msg.fork
+			m.LaunchHandoffFrom = msg.handoffFrom
 			return m, tea.Quit
 		} else {
 			// Show message (could be error or info like "written to file")
@@ -561,6 +572,8 @@ func (m Model) View() string {
 		return m.viewTerminalFallback()
 	case exportDialogView:
 		return m.viewExportDialog()
+	case resumeView:
+		return m.viewResume()
 	}
 
 	return ""

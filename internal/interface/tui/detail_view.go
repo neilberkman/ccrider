@@ -433,17 +433,9 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "r":
-		// Resume session with its provider CLI
+		// Choose an agent to continue the session in
 		if m.currentSession != nil {
-			return m, launchSession(
-				m.currentSession.Session.Provider,
-				m.currentSession.resumeID(false),
-				m.currentSession.Session.Project,
-				m.currentSession.LastCwd,
-				m.currentSession.UpdatedAt,
-				m.currentSession.Session.Summary,
-				false,
-			)
+			return m.openResumeView(), nil
 		}
 		return m, nil
 
@@ -746,6 +738,7 @@ type sessionLaunchedMsg struct {
 	updatedAt   string
 	summary     string
 	fork        bool
+	handoffFrom string // the session's own provider, when provider is another agent
 }
 
 // resumeID is the session id the provider CLI resumes or forks for this
@@ -951,6 +944,8 @@ func detailFooter(provider string, scrolled float64, width int) string {
 			items = append(items, "f fork")
 		}
 		items = append(items, "o open", "c copy")
+	} else {
+		items = append(items, "r continue")
 	}
 	items = append(items, "y copy ID", "/ search", "esc back")
 	room := width - lipgloss.Width(percent) - 1

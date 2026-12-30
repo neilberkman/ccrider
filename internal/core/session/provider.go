@@ -57,6 +57,13 @@ type providerInfo struct {
 	// user-configured extra flags, injected at the position the CLI expects
 	// its global options.
 	BuildSpec func(sessionID string, fork bool, flags []string) ResumeSpec
+	// StartWithPrompt builds the command that starts a new interactive session
+	// with a first message, which is how another agent's session is handed to
+	// this one. promptArg is already shell-quoted. Agents that cannot do this
+	// leave it nil and set HandoffUnavailable.
+	StartWithPrompt func(promptArg string, flags []string) string
+	// HandoffUnavailable says why a session cannot be handed to this agent.
+	HandoffUnavailable string
 	// SupportsFork reports whether ccrider can launch a fork directly.
 	SupportsFork bool
 	// WorkingDir controls whether the recorded project path is required for
@@ -94,6 +101,7 @@ var providers = []providerInfo{
 				AcceptsPrompt: true,
 			}
 		},
+		StartWithPrompt:  startWithArgument("claude"),
 		SupportsFork:     true,
 		UsesFileIdentity: true,
 	},
@@ -116,6 +124,7 @@ var providers = []providerInfo{
 				AcceptsPrompt: true,
 			}
 		},
+		StartWithPrompt:  startWithArgument("codex"),
 		SupportsFork:     true,
 		UsesFileIdentity: true,
 	},
@@ -133,6 +142,8 @@ var providers = []providerInfo{
 				AcceptsPrompt: false,
 			}
 		},
+		// copilot -p runs the prompt and exits; -i stays open.
+		StartWithPrompt: startWithArgument("copilot", "-i"),
 	},
 	{
 		Name:        ProviderOpenCode,
@@ -153,7 +164,8 @@ var providers = []providerInfo{
 				AcceptsPrompt: true,
 			}
 		},
-		SupportsFork: true,
+		StartWithPrompt: startWithArgument("opencode", "--prompt"),
+		SupportsFork:    true,
 	},
 	{
 		Name:        ProviderPi,
@@ -177,6 +189,7 @@ var providers = []providerInfo{
 				AcceptsPrompt: true,
 			}
 		},
+		StartWithPrompt:  startWithArgument("pi"),
 		SupportsFork:     true,
 		UsesFileIdentity: true,
 	},
@@ -195,6 +208,8 @@ var providers = []providerInfo{
 				AcceptsPrompt: false,
 			}
 		},
+		// agy --prompt runs the prompt and exits; -i stays open.
+		StartWithPrompt: startWithArgument("agy", "-i"),
 	},
 	{
 		Name:              ProviderAntigravityIDE,
@@ -223,6 +238,7 @@ var providers = []providerInfo{
 				AcceptsPrompt: false,
 			}
 		},
+		HandoffUnavailable: "Rovo CLI has no documented way to start with a prompt",
 	},
 	{
 		Name:        ProviderAmp,
@@ -237,6 +253,10 @@ var providers = []providerInfo{
 				Prefix:        fmt.Sprintf("amp threads continue %s", ShellQuote(sessionID)),
 				AcceptsPrompt: false,
 			}
+		},
+		StartWithPrompt: func(promptArg string, flags []string) string {
+			// amp takes the first message of an interactive thread from stdin.
+			return fmt.Sprintf("printf %%s %s | amp%s", promptArg, joinFlags(flags))
 		},
 		WorkingDir: workingDirExistingPreferred,
 	},
@@ -299,6 +319,11 @@ func ProviderFlags(cfg *config.Config, provider string) []string {
 // SupportsFork reports whether ccrider can start a forked session directly.
 func SupportsFork(provider string) bool {
 	return lookupProvider(provider).SupportsFork
+}
+
+// ProductName returns the human-friendly product name for the given provider.
+func ProductName(provider string) string {
+	return lookupProvider(provider).Product
 }
 
 // providerDisplayName returns a human-friendly name for the provider's CLI,

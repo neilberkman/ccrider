@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -53,6 +54,16 @@ func runTUI(cmd *cobra.Command, args []string) error {
 	// Check if user wants to launch a session
 	if m, ok := finalModel.(tui.Model); ok {
 		if m.LaunchSessionID != "" {
+			if m.LaunchHandoffFrom != "" {
+				return execHandoff(
+					m.LaunchHandoffFrom,
+					m.LaunchProvider,
+					m.LaunchSessionID,
+					m.LaunchProjectPath,
+					m.LaunchLastCwd,
+					m.LaunchSummary,
+				)
+			}
 			// Exec the agent's resume command to replace this process
 			return execResume(
 				m.LaunchProvider,
@@ -84,6 +95,29 @@ func execResume(provider, sessionID, projectPath, lastCwd, updatedAt, summary st
 	default:
 		return execAgent(provider, sessionID, projectPath, lastCwd, updatedAt, summary, fork)
 	}
+}
+
+// execHandoff starts a new session in the target agent with a prompt pointing
+// at the source agent's session, replacing the current process.
+func execHandoff(source, target, sessionID, projectPath, lastCwd, summary string) error {
+	database, err := filepath.Abs(dbPath)
+	if err != nil {
+		return fmt.Errorf("failed to locate database: %w", err)
+	}
+	workDir, err := session.HandoffWorkingDir(projectPath, lastCwd)
+	if err != nil {
+		return err
+	}
+	prompt := session.HandoffPrompt(source, sessionID, database)
+	cmd, err := session.HandoffCommand(target, prompt, session.ConfiguredFlags(target))
+	if err != nil {
+		return err
+	}
+	title := ""
+	if summary != "" {
+		title = fmt.Sprintf("[from %s] %s", session.ProductName(source), summary)
+	}
+	return execInShell(target, cmd, workDir, title)
 }
 
 // execAgent resumes a provider through the generic resume path, replacing the
@@ -120,8 +154,19 @@ func execAgent(provider, sessionID, projectPath, lastCwd, updatedAt, summary str
 		}
 	}
 
-	workDir := session.ResolveWorkingDir(provider, projectPath, lastCwd)
+	// Terminal title
+	title := ""
+	updatedTime := session.ParseSessionTime(updatedAt)
+	if !updatedTime.IsZero() && summary != "" {
+		title = fmt.Sprintf("[resumed %s] %s", updatedTime.Format("01/02 15:04"), summary)
+	}
+	return execInShell(provider, cmd, session.ResolveWorkingDir(provider, projectPath, lastCwd), title)
+}
 
+// execInShell replaces the current process with a login shell running an
+// agent's command in workDir, after checking that the agent can run there. A
+// non-empty title becomes the terminal's title.
+func execInShell(provider, cmd, workDir, title string) error {
 	// Show what we're doing
 	displayCmd := cmd
 	if workDir != "" {
@@ -130,15 +175,12 @@ func execAgent(provider, sessionID, projectPath, lastCwd, updatedAt, summary str
 	fmt.Fprintf(os.Stderr, "[ccrider] %s\n", displayCmd)
 
 	// Set terminal title before launching
-	updatedTime := session.ParseSessionTime(updatedAt)
-	if !updatedTime.IsZero() && summary != "" {
-		titleTime := updatedTime.Format("01/02 15:04")
-		title := fmt.Sprintf("[resumed %s] %s", titleTime, summary)
+	if title != "" {
 		fmt.Fprintf(os.Stderr, "\033]0;%s\007", title)
 	}
 
 	// Start spinner (agents can take a few seconds to start)
-	spinner := session.NewSpinner(fmt.Sprintf("Starting %s (this may take a few seconds)...", spec.Binary))
+	spinner := session.NewSpinner(fmt.Sprintf("Starting %s (this may take a few seconds)...", session.ResumeBinary(provider)))
 	spinner.Start()
 	defer spinner.Stop()
 	time.Sleep(100 * time.Millisecond)

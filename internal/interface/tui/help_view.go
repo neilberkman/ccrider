@@ -38,7 +38,7 @@ SESSION DETAIL VIEW
 ───────────────────
   e            Export session (opens path dialog with default)
   E            Export session (blank path, type your own)
-  r            Resume session with provider CLI (replaces TUI)
+  r            Resume session, or continue it in another agent (replaces TUI)
   f            Fork session (new session ID, replaces TUI)
   o            Open session in new terminal window
   c            Copy resume command to clipboard

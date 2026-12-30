@@ -91,7 +91,15 @@ Results are ranked by relevance. Any of your words can match, so a session is fo
 
 ### 3. Resume Sessions
 
-Press **r** in the TUI to launch the provider's resume command in the right directory with the right session. Use **c** to copy that command or **o** to open it in a new terminal. Pi resumes with `pi --session <id>` and forks with `pi --fork <id>`; Antigravity CLI sessions resume with `agy --conversation <id>` and fork interactively with `/fork`; Antigravity IDE and desktop app conversations are searchable and browsable but have no terminal resume command, so reopen them in the app; Amp resumes with `amp threads continue <id>`.
+Press **r** then **Enter** in a session to launch the provider's resume command in the right directory with the right session. Use **c** to copy that command or **o** to open it in a new terminal. Pi resumes with `pi --session <id>` and forks with `pi --fork <id>`; Antigravity CLI sessions resume with `agy --conversation <id>` and fork interactively with `/fork`; Antigravity IDE and desktop app conversations are searchable and browsable but have no terminal resume command, so reopen them in the app; Amp resumes with `amp threads continue <id>`.
+
+#### Continue in another agent
+
+**r** also lists the other agents, so a session started in Codex can go on in Claude Code, and the other way around. Pick one with **↑/↓** and press **Enter**.
+
+Only the agent a session came from can truly resume it. Any other agent starts a new session in the directory where you last worked, with a prompt telling it where to read the conversation: the ccrider MCP server's `get_session_messages`, or `ccrider view` without it. The new session doesn't have the original's context, tool state or permissions, and the original is left as it was.
+
+This works for Claude Code, Codex CLI, GitHub Copilot CLI, OpenCode, Pi, Antigravity CLI and Amp. Rovo CLI has no documented way to start with a prompt, so its sessions can go to another agent but not the reverse. Antigravity IDE and desktop app sessions can also go to another agent.
 
 ### 4. Incremental Sync
 
