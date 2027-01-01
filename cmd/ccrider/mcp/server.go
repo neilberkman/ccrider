@@ -35,6 +35,7 @@ type SearchSessionsArgs struct {
 	AnchorPhrase     string `json:"anchor_phrase,omitempty" jsonschema:"description=Exact phrase that must exist in the session (used to find current session - pick a unique phrase you just said/saw)"`
 	ExactMatch       bool   `json:"exact_match,omitempty" jsonschema:"description=If true, query is treated as an exact phrase (auto-quoted for you)"`
 	Role             string `json:"role,omitempty" jsonschema:"description=Only match messages from this role: user (the user's own prompts) or assistant (the agent's replies)"`
+	IncludeHeadless  bool   `json:"include_headless,omitempty" jsonschema:"description=Also search automated sessions: claude -p, Agent SDK and codex exec runs, and Codex sub-agents"`
 	Sort             string `json:"sort,omitempty" jsonschema:"description=relevance (default) or recent: newest first, with every word in one message"`
 }
 
@@ -218,7 +219,7 @@ func StartServer(dbPath, version string) error {
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithDescription("Search coding agent sessions for a query string across all message content. Can search current session only, exclude current session, or search all sessions. Supports date, project, and provider filtering.\n\nResults are ranked by relevance. Any of the query's words can match, so describe what you are looking for in several words: the distinctive ones count most, and common English words such as the or what are ignored. A \"quoted phrase\" must match as written. Among sessions that match about equally well, recent ones rank first. sort: \"recent\" instead lists sessions with every word in one message, newest first.\n\nTO FIND EARLIER CONTEXT IN YOUR CURRENT SESSION (disappeared due to context compaction): Use anchor_phrase with a unique phrase you just said or saw - this identifies your session. Then query searches only within that session. Every search syncs all sessions first, so even messages from moments ago are searchable; a stale_warning in the result means the sync did not finish in time."),
+		mcp.WithDescription("Search coding agent sessions for a query string across all message content. Can search current session only, exclude current session, or search all sessions. Supports date, project, and provider filtering.\n\nResults are ranked by relevance. Any of the query's words can match, so describe what you are looking for in several words: the distinctive ones count most, and common English words such as the or what are ignored. A \"quoted phrase\" must match as written. Among sessions that match about equally well, recent ones rank first. sort: \"recent\" instead lists sessions with every word in one message, newest first.\n\nAutomated sessions (claude -p, Agent SDK and codex exec runs, Codex sub-agents) are left out; hidden_note says when some match. Set include_headless to search them too.\n\nTO FIND EARLIER CONTEXT IN YOUR CURRENT SESSION (disappeared due to context compaction): Use anchor_phrase with a unique phrase you just said or saw - this identifies your session. Then query searches only within that session. Every search syncs all sessions first, so even messages from moments ago are searchable; a stale_warning in the result means the sync did not finish in time."),
 		mcp.WithString("query",
 			mcp.Required(),
 			mcp.Description("Words or \"quoted phrases\" to find in message content")),
@@ -234,6 +235,8 @@ func StartServer(dbPath, version string) error {
 			mcp.Description("Only sessions updated after this date: YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS (UTC) or RFC3339, e.g. '2025-01-01' or '2025-01-08T10:00:00Z'")),
 		mcp.WithString("before_date",
 			mcp.Description("Only sessions updated before this date: YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS (UTC) or RFC3339")),
+		mcp.WithBoolean("include_headless",
+			mcp.Description("If true, also searches automated sessions: claude -p, Agent SDK and codex exec runs, and Codex sub-agents. They are left out by default. Use it to find what a worker or sub-agent did.")),
 		mcp.WithString("anchor_phrase",
 			mcp.Description("Exact phrase that must exist in the session. Use this to find your current session: pick a unique phrase you just said or saw, and the search will only return sessions containing that phrase. Combined with recency, this reliably identifies the current conversation.")),
 		mcp.WithBoolean("exact_match",
@@ -481,9 +484,12 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 
 		// Convert MCP args to core filters
 		coreFilters := search.SearchFilters{
-			Query:            query,
-			ProjectPath:      args.Project,
-			Provider:         args.Provider,
+			Query:       query,
+			ProjectPath: args.Project,
+			Provider:    args.Provider,
+			// A search inside one session, or for the caller's own, must find
+			// it even when it is automated.
+			HideHeadless:     !args.IncludeHeadless && args.AnchorPhrase == "" && (args.CurrentSessionID == "" || args.ExcludeCurrent),
 			CurrentSessionID: args.CurrentSessionID,
 			ExcludeCurrent:   args.ExcludeCurrent,
 			AfterDate:        args.AfterDate,
@@ -547,8 +553,15 @@ func makeSearchSessionsHandler(database *db.DB, liveCache *liveness.Cache, synce
 		// Trim to fit token budget
 		results, _ = trimSearchResultsToFit(results)
 
+		response := sessionsResponse(results, stale)
+		if coreFilters.HideHeadless {
+			if note := hiddenNote(ctx, database, coreFilters); note != "" {
+				response["hidden_note"] = note
+			}
+		}
+
 		// Return results as JSON (interface concern - protocol)
-		resultJSON, err := json.Marshal(sessionsResponse(results, stale))
+		resultJSON, err := json.Marshal(response)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to marshal results: %v", err)), nil
 		}
@@ -944,6 +957,29 @@ func aroundTarget(args GetSessionMessagesArgs) int {
 		return 0
 	}
 	return args.AroundSequence
+}
+
+// hiddenNote says how many automated sessions a search left out, or "" when
+// none match.
+func hiddenNote(ctx context.Context, database *db.DB, filters search.SearchFilters) string {
+	n, more, err := search.CountHeadlessMatches(ctx, database, filters)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "WARN: count hidden sessions: %v\n", err)
+		return ""
+	}
+	count := strconv.Itoa(n)
+	switch {
+	case n == 0:
+		return ""
+	case more:
+		count = "At least " + count
+	}
+	noun, verb := "sessions", "match"
+	if n == 1 {
+		noun, verb = "session", "matches"
+	}
+	return fmt.Sprintf("%s automated %s also %s and %s not listed. Set include_headless to search them.",
+		count, noun, verb, map[bool]string{true: "is", false: "are"}[n == 1])
 }
 
 // sessionsResponse is the response of the tools that list sessions, with a

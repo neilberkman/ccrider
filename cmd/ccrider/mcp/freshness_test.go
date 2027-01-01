@@ -183,3 +183,32 @@ func TestTrimKeepsTheMessageAskedAbout(t *testing.T) {
 		t.Errorf("truncated %v, kept %d messages, want some on both sides of 100", truncated, len(kept))
 	}
 }
+
+// A search leaves automated sessions out and says so, unless it asks for them
+// or is for one session, which may be the caller's own.
+func TestSearchHidesAutomatedSessions(t *testing.T) {
+	env := newFreshEnv(t)
+	handler := makeSearchSessionsHandler(env.db, &liveness.Cache{}, newServerSyncer(env.db))
+	env.write(t, claudeLine(1, "zebra parser"))
+	callJSON(t, handler, map[string]any{"query": "zebra"})
+	if _, err := env.db.Exec(`UPDATE sessions SET entrypoint = 'sdk-cli'`); err != nil {
+		t.Fatal(err)
+	}
+
+	text, got := callJSON(t, handler, map[string]any{"query": "zebra"})
+	if got["sessions"] != nil || got["hidden_note"] != "1 automated session also matches and is not listed. Set include_headless to search them." {
+		t.Errorf("default search: %s", text)
+	}
+	for name, args := range map[string]map[string]any{
+		"include_headless":   {"query": "zebra", "include_headless": true},
+		"current_session_id": {"query": "zebra", "current_session_id": freshID},
+		"anchor_phrase":      {"query": "zebra", "anchor_phrase": "zebra parser"},
+	} {
+		if text, got := callJSON(t, handler, args); !strings.Contains(text, freshID) || got["hidden_note"] != nil {
+			t.Errorf("%s: %s", name, text)
+		}
+	}
+	if text, got := callJSON(t, handler, map[string]any{"query": "giraffe"}); got["hidden_note"] != nil {
+		t.Errorf("nothing hidden: %s", text)
+	}
+}

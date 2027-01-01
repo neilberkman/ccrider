@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -180,20 +181,7 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 	}
 
 	// Perform core search
-	results, err := search(ctx, database, matchQuery{
-		text:           query,
-		table:          "messages_fts",
-		limit:          searchMatchLimit,
-		sort:           filters.Sort,
-		hideHeadless:   filters.HideHeadless,
-		role:           filters.Role,
-		provider:       filters.Provider,
-		project:        filters.ProjectPath,
-		currentSession: filters.CurrentSessionID,
-		excludeCurrent: filters.ExcludeCurrent,
-		after:          filters.AfterDate,
-		before:         filters.BeforeDate,
-	})
+	results, err := search(ctx, database, newMatchQuery(query, filters))
 	if err != nil {
 		return nil, err
 	}
@@ -252,12 +240,23 @@ func SearchWithFiltersContext(ctx context.Context, database *db.DB, filters Sear
 		}
 	}
 
+	// An approval check goes after the conversations it could be a copy of.
+	var checks map[string]bool
+	if filters.Sort == SortRelevance && !filters.HideHeadless && len(sessionOrder) > 0 {
+		if checks, err = approvalChecks(ctx, database, sessionOrder); err != nil {
+			return nil, fmt.Errorf("find approval checks: %w", err)
+		}
+	}
+
 	var sessionResults []SessionSearchResult
 	for _, sessionID := range sessionOrder {
 		sessionResults = append(sessionResults, *sessionMap[sessionID])
 	}
 
 	sort.SliceStable(sessionResults, func(i, j int) bool {
+		if a, b := checks[sessionResults[i].SessionID], checks[sessionResults[j].SessionID]; a != b {
+			return b
+		}
 		return sessionResults[i].Score > sessionResults[j].Score
 	})
 
@@ -294,24 +293,36 @@ type matchQuery struct {
 	after, before  string // RFC3339
 }
 
-// search returns the messages matching q, best match first when sorted by
-// relevance and newest first when sorted by recency. Every filter is applied
-// before the limit, so matches in other sessions, projects or dates cannot
-// take the places of the ones wanted.
-func search(ctx context.Context, database *db.DB, q matchQuery) ([]SearchResult, error) {
-	q.text = strings.TrimSpace(q.text)
-	if q.text == "" {
-		return nil, fmt.Errorf("search query cannot be empty")
+// newMatchQuery is the message search that SearchWithFilters runs for filters,
+// whose dates, role and sort are already normalized.
+func newMatchQuery(query string, filters SearchFilters) matchQuery {
+	return matchQuery{
+		text:           query,
+		table:          "messages_fts",
+		limit:          searchMatchLimit,
+		sort:           filters.Sort,
+		hideHeadless:   filters.HideHeadless,
+		role:           filters.Role,
+		provider:       filters.Provider,
+		project:        filters.ProjectPath,
+		currentSession: filters.CurrentSessionID,
+		excludeCurrent: filters.ExcludeCurrent,
+		after:          filters.AfterDate,
+		before:         filters.BeforeDate,
 	}
-	relevance := q.sort == SortRelevance
+}
 
-	match := escapeFTS5Query(q.text)
-	if relevance {
-		match = relevanceMatch(q.text)
+// match is the FTS5 expression for the query's text in its sort's matching.
+func (q matchQuery) match() string {
+	if q.sort == SortRelevance {
+		return relevanceMatch(q.text)
 	}
+	return escapeFTS5Query(q.text)
+}
 
-	args := []interface{}{match}
-	join, conditions := "", ""
+// filterSQL returns the join and the conditions, each starting with AND, that
+// apply the query's filters to the messages aliased m, and their arguments.
+func (q matchQuery) filterSQL() (join, conditions string, args []interface{}) {
 	if q.hideHeadless {
 		headless, headlessArgs := db.HeadlessEntrypoint("entrypoint")
 		conditions += " AND m.session_id NOT IN (SELECT id FROM sessions WHERE " + headless + ")"
@@ -353,6 +364,98 @@ func search(ctx context.Context, database *db.DB, q matchQuery) ([]SearchResult,
 		conditions += " AND substr(m.timestamp, 1, 10) <= ?"
 		args = append(args, day)
 	}
+	return join, conditions, args
+}
+
+// maxHeadlessMatches is the most matching messages CountHeadlessMatches reads.
+const maxHeadlessMatches = 1000
+
+// CountHeadlessMatches counts the headless sessions that match filters, which
+// a search with HideHeadless leaves out. It stops after maxHeadlessMatches
+// matching messages; more then reports that there may be further sessions.
+// Date filters apply by day.
+func CountHeadlessMatches(ctx context.Context, database *db.DB, filters SearchFilters) (sessions int, more bool, err error) {
+	if filters.AfterDate, err = normalizeFilterDate(filters.AfterDate); err != nil {
+		return 0, false, err
+	}
+	if filters.BeforeDate, err = normalizeFilterDate(filters.BeforeDate); err != nil {
+		return 0, false, err
+	}
+	if filters.Role, err = NormalizeRole(filters.Role); err != nil {
+		return 0, false, err
+	}
+	if filters.Sort, err = NormalizeSort(filters.Sort); err != nil {
+		return 0, false, err
+	}
+	text := strings.TrimSpace(filters.Query)
+	if len(text) < 2 {
+		return 0, false, nil
+	}
+	q := newMatchQuery(text, filters)
+	q.hideHeadless = false
+	join, conditions, filterArgs := q.filterSQL()
+	headless, headlessArgs := db.HeadlessEntrypoint("entrypoint")
+	args := append([]interface{}{q.match()}, filterArgs...)
+	args = append(append(args, headlessArgs...), maxHeadlessMatches)
+	var messages int
+	err = database.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT session_id), COUNT(*) FROM (
+			SELECT m.session_id FROM messages_fts JOIN messages m ON messages_fts.rowid = m.id `+join+`
+			WHERE messages_fts MATCH ? `+conditions+`
+			  AND m.session_id IN (SELECT id FROM sessions WHERE `+headless+`)
+			LIMIT ?
+		)
+	`, args...).Scan(&sessions, &messages)
+	return sessions, messages == maxHeadlessMatches, err
+}
+
+// approvalChecks returns which of the sessions are Codex checking whether an
+// action is safe to approve. Each holds a copy of the conversation that asked,
+// so it matches whatever that conversation does.
+func approvalChecks(ctx context.Context, database *db.DB, sessionIDs []string) (map[string]bool, error) {
+	ids, err := json.Marshal(sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := database.QueryContext(ctx, `
+		SELECT s.session_id FROM sessions s
+		WHERE s.session_id IN (SELECT value FROM json_each(?))
+		  AND s.provider = 'codex' AND s.entrypoint = 'subagent'
+		  AND EXISTS (
+			SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.type = 'user'
+			  AND m.text_content LIKE 'The following is the Codex agent history %'
+		  )
+	`, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	checks := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		checks[id] = true
+	}
+	return checks, rows.Err()
+}
+
+// search returns the messages matching q, best match first when sorted by
+// relevance and newest first when sorted by recency. Every filter is applied
+// before the limit, so matches in other sessions, projects or dates cannot
+// take the places of the ones wanted.
+func search(ctx context.Context, database *db.DB, q matchQuery) ([]SearchResult, error) {
+	q.text = strings.TrimSpace(q.text)
+	if q.text == "" {
+		return nil, fmt.Errorf("search query cannot be empty")
+	}
+	relevance := q.sort == SortRelevance
+
+	match := q.match()
+
+	join, conditions, filterArgs := q.filterSQL()
+	args := append([]interface{}{match}, filterArgs...)
 	// The snippets' MATCH runs once more, restricted to the kept rows.
 	args = append(args, q.limit, match)
 
