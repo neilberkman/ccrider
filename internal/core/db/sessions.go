@@ -275,6 +275,30 @@ func (db *DB) CountHeadlessSessions(opts ListSessionsOptions) (int, error) {
 	return count, err
 }
 
+// CountHeadlessSince counts the headless sessions in opts' project and provider
+// last active at since or later; a zero since counts them all. Unlike
+// CountHeadlessSessions it doesn't look at what each session holds, which takes
+// seconds over tens of thousands of them, so it can include empty ones.
+func (db *DB) CountHeadlessSince(opts ListSessionsOptions, since time.Time) (int, error) {
+	headless, args := HeadlessEntrypoint("entrypoint")
+	query := `SELECT COUNT(*) FROM sessions WHERE ` + headless
+	if opts.ProjectPath != "" {
+		query += " AND project_path LIKE ?"
+		args = append(args, "%"+opts.ProjectPath+"%")
+	}
+	if opts.Provider != "" {
+		query += " AND COALESCE(provider, 'claude') = ?"
+		args = append(args, opts.Provider)
+	}
+	if !since.IsZero() {
+		query += " AND substr(updated_at, 1, 19) >= ?"
+		args = append(args, since.UTC().Format("2006-01-02 15:04:05"))
+	}
+	var count int
+	err := db.QueryRow(query, args...).Scan(&count)
+	return count, err
+}
+
 // GetSessionLaunchInfo returns the minimal info needed to launch/resume a session
 func (db *DB) GetSessionLaunchInfo(sessionID string) (*Session, string, error) {
 	sessionID, err := db.ResolveSessionID(sessionID)

@@ -41,9 +41,10 @@ type SearchSessionsArgs struct {
 
 // ListRecentSessionsArgs defines arguments for the list_recent_sessions tool
 type ListRecentSessionsArgs struct {
-	Limit    int    `json:"limit,omitempty" jsonschema:"description=Max sessions to return (default: 20)"`
-	Project  string `json:"project,omitempty" jsonschema:"description=Filter by project path"`
-	Provider string `json:"provider,omitempty" jsonschema:"description=Filter by provider"`
+	Limit           int    `json:"limit,omitempty" jsonschema:"description=Max sessions to return (default: 20)"`
+	IncludeHeadless bool   `json:"include_headless,omitempty" jsonschema:"description=Also list automated sessions: claude -p, Agent SDK and codex exec runs, and Codex sub-agents"`
+	Project         string `json:"project,omitempty" jsonschema:"description=Filter by project path"`
+	Provider        string `json:"provider,omitempty" jsonschema:"description=Filter by provider"`
 }
 
 // GetSessionMessagesArgs defines arguments for the get_session_messages tool
@@ -256,13 +257,15 @@ func StartServer(dbPath, version string) error {
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithDescription("Get recent coding agent sessions, optionally filtered by project or provider"),
+		mcp.WithDescription("Get recent coding agent sessions, optionally filtered by project or provider. Automated sessions (claude -p, Agent SDK and codex exec runs, Codex sub-agents) are left out; hidden_note says how many are as recent as the sessions listed. Set include_headless to list them too."),
 		mcp.WithNumber("limit",
 			mcp.Description("Max sessions to return (default: 20)")),
 		mcp.WithString("project",
 			mcp.Description("Filter by project path")),
 		mcp.WithString("provider",
 			mcp.Description(providerFilterDescription())),
+		mcp.WithBoolean("include_headless",
+			mcp.Description("If true, also lists automated sessions: claude -p, Agent SDK and codex exec runs, and Codex sub-agents. They are left out by default.")),
 	)
 	s.AddTool(listTool, makeListRecentSessionsHandler(database, liveCache, syncer))
 
@@ -590,7 +593,8 @@ func makeListRecentSessionsHandler(database *db.DB, liveCache *liveness.Cache, s
 		}
 
 		// Use core function to get sessions
-		coreSessions, err := database.ListSessions(db.ListSessionsOptions{ProjectPath: args.Project, Provider: args.Provider})
+		opts := db.ListSessionsOptions{ProjectPath: args.Project, Provider: args.Provider, HideHeadless: !args.IncludeHeadless}
+		coreSessions, err := database.ListSessions(opts)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("query failed: %v", err)), nil
 		}
@@ -621,8 +625,31 @@ func makeListRecentSessionsHandler(database *db.DB, liveCache *liveness.Cache, s
 		// Trim to fit token budget
 		sessions, _ = trimSessionSummariesToFit(sessions)
 
+		response := sessionsResponse(sessions, stale)
+		if opts.HideHeadless {
+			// Those at least as recent as the sessions listed.
+			var since time.Time
+			if len(sessions) > 0 {
+				since = coreSessions[len(sessions)-1].UpdatedAt
+			}
+			n, err := database.CountHeadlessSince(opts, since)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "WARN: count hidden sessions: %v\n", err)
+			}
+			if n > 0 {
+				noun, verb, scope := "sessions", "are", ""
+				if n == 1 {
+					noun, verb = "session", "is"
+				}
+				if !since.IsZero() {
+					scope = ", counting only those as recent as these"
+				}
+				response["hidden_note"] = fmt.Sprintf("%d automated %s %s not listed%s. Set include_headless to list them.", n, noun, verb, scope)
+			}
+		}
+
 		// Return results as JSON
-		resultJSON, err := json.Marshal(sessionsResponse(sessions, stale))
+		resultJSON, err := json.Marshal(response)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to marshal results: %v", err)), nil
 		}

@@ -208,6 +208,13 @@ func TestSearchHidesAutomatedSessions(t *testing.T) {
 			t.Errorf("%s: %s", name, text)
 		}
 	}
+	list := makeListRecentSessionsHandler(env.db, &liveness.Cache{}, newServerSyncer(env.db))
+	if text, got := callJSON(t, list, nil); got["sessions"] != nil || got["hidden_note"] != "1 automated session is not listed. Set include_headless to list them." {
+		t.Errorf("default list: %s", text)
+	}
+	if text, got := callJSON(t, list, map[string]any{"include_headless": true}); !strings.Contains(text, freshID) || got["hidden_note"] != nil {
+		t.Errorf("list with include_headless: %s", text)
+	}
 	if text, got := callJSON(t, handler, map[string]any{"query": "giraffe"}); got["hidden_note"] != nil {
 		t.Errorf("nothing hidden: %s", text)
 	}
