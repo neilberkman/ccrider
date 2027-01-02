@@ -186,6 +186,8 @@ Use command `ccrider` with args `["serve-mcp"]`.
 
 `search_sessions`, `list_recent_sessions`, and `list_session_anchors` support a `provider` parameter to filter by `claude`, `codex`, `copilot`, `opencode`, `pi`, `antigravity`, `antigravity-ide`, `antigravity-desktop`, `rovo`, or `amp`. Search and retrieval tools read your local session database; anchor generation saves a bookmark there. Every call first brings that database up to date: `get_session_messages` reads the session's own file, and the other tools sync all local sessions. If that takes more than 20 seconds, the result carries a `stale_warning`. Local providers are read from disk; Amp threads are fetched from your authenticated Amp account during sync and then stored locally.
 
+`search_sessions` and `list_recent_sessions` leave out automated sessions (`claude -p`, Agent SDK and `codex exec` runs, and Codex sub-agents), as the TUI does, and say how many. Set `include_headless` to see them too.
+
 ### Saving and finding session anchors
 
 Ask your agent to bookmark a conversation with a descriptive label. For example, `generate_session_anchor` with `{"label": "Add REST endpoint"}` saves a tag such as `add-rest-endpoint-a12bc34de56f`. The agent supplies the label from the conversation; no separate LLM service is required. Omitting `label` keeps the original four-random-word format.

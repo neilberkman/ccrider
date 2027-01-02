@@ -94,6 +94,11 @@ func (db *DB) Query(query string, args ...interface{}) (*sql.Rows, error) {
 	return db.conn.Query(query, args...)
 }
 
+// QueryRowContext is QueryRow, stopping when ctx is done.
+func (db *DB) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
+	return db.conn.QueryRowContext(ctx, query, args...)
+}
+
 // QueryContext executes a query that returns rows, stopping when ctx is done
 func (db *DB) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
 	return db.conn.QueryContext(ctx, query, args...)
