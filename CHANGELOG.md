@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.33.0] - 2027-01-01
+
+### Changed
+
+- **MCP search and the recent list leave out automated sessions** ([#93](https://github.com/neilberkman/ccrider/pull/93)) — `claude -p`, Agent SDK and `codex exec` runs, and Codex sub-agents, which the TUI already hides. On a machine that runs many agents they filled about a quarter of `search_sessions` results and most of `list_recent_sessions`, and were almost never opened. A `hidden_note` says how many were left out, and `include_headless` brings them back. A search by `current_session_id` or `anchor_phrase` still finds an automated session
+- **Codex approval checks rank last in search** ([#93](https://github.com/neilberkman/ccrider/pull/93)) — each starts with a copy of the conversation that asked for approval, so it matched whatever that conversation did. `sort:recent` still goes by date
+
 ## [1.32.0] - 2026-12-29
 
 ### Added
